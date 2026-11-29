@@ -95,7 +95,10 @@ fun ClockStudioPreviewCard(
     val targetNotifProgress = if (showNotificationPreview && notifStyle.collapsesClockWhenNotifsPresent) 1f else 0f
     val animatedNotifProgress by animateFloatAsState(
         targetValue = targetNotifProgress,
-        animationSpec = tween(durationMillis = 320),
+        animationSpec = spring(
+            dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING,
+            stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
+        ),
         label = "previewNotifCollapse"
     )
     val previewNotifGroups = remember(showNotificationPreview) {
@@ -106,14 +109,20 @@ fun ClockStudioPreviewCard(
     var previewCollapsingGroupId by remember(showNotificationPreview, currentNotifStyleId) { mutableStateOf<String?>(null) }
     val animatedExpandProgress by animateFloatAsState(
         targetValue = if (previewExpandedGroupId != null) 1f else 0f,
-        animationSpec = tween(durationMillis = 220),
+        animationSpec = spring(
+            dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING,
+            stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
+        ),
         finishedListener = { v -> if (v == 0f) previewCollapsingGroupId = null },
         label = "previewNotifExpand"
     )
     var previewPeekGroupId by remember(showNotificationPreview, currentNotifStyleId) { mutableStateOf<String?>(null) }
     val animatedPeekProgress by animateFloatAsState(
         targetValue = if (previewPeekGroupId != null) 1f else 0f,
-        animationSpec = tween(durationMillis = 190),
+        animationSpec = spring(
+            dampingRatio = M3MotionTokens.FAST_SPATIAL_DAMPING,
+            stiffness = M3MotionTokens.FAST_SPATIAL_STIFFNESS
+        ),
         label = "previewNotifPeek"
     )
     val latestNotifGroups by rememberUpdatedState(previewNotifGroups)

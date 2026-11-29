@@ -1,6 +1,8 @@
 package com.android.CaveArt.xposed
 
-import android.animation.ValueAnimator
+import androidx.dynamicanimation.animation.FloatValueHolder
+import androidx.dynamicanimation.animation.SpringAnimation
+import androidx.dynamicanimation.animation.SpringForce
 import android.content.Context
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
@@ -38,7 +40,8 @@ class LockscreenEditorOverlay(context: Context) : FrameLayout(context) {
 
     private var showNotifPreview = false
     private var notifPreviewProgress = 0f
-    private var notifPreviewAnimator: ValueAnimator? = null
+    private val notifPreviewHolder = FloatValueHolder(0f)
+    private var notifPreviewSpring: SpringAnimation? = null
 
     private var isDepthEnabled = true
     private var depthOcclusionLimit = 0.45f
@@ -365,13 +368,16 @@ class LockscreenEditorOverlay(context: Context) : FrameLayout(context) {
             setStroke(dp(1f), Color.argb(if (showNotifPreview) 140 else 60, 255, 255, 255))
         }
 
-        val target = if (showNotifPreview && st.collapsesClockWhenNotifsPresent) 1f else 0f
-        notifPreviewAnimator?.cancel()
-        notifPreviewAnimator = ValueAnimator.ofFloat(notifPreviewProgress, target).apply {
-            duration = 280L
-            interpolator = DecelerateInterpolator()
-            addUpdateListener {
-                notifPreviewProgress = it.animatedValue as Float
+        val target = if (showNotifPreview && st.collapsesClockWhenNotifsPresent) 100f else 0f
+        notifPreviewSpring?.cancel()
+        notifPreviewHolder.value = notifPreviewProgress * 100f
+        notifPreviewSpring = SpringAnimation(notifPreviewHolder).apply {
+            spring = SpringForce(target).apply {
+                stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
+                dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING
+            }
+            addUpdateListener { _, value, _ ->
+                notifPreviewProgress = (value / 100f).coerceIn(0f, 1f)
                 previewCanvasView.invalidate()
             }
             start()
@@ -493,7 +499,7 @@ class LockscreenEditorOverlay(context: Context) : FrameLayout(context) {
 
     fun dismissImmediate(save: Boolean = false) {
         stopKeepAwake(); stopContinuousFrameLoop()
-        notifPreviewAnimator?.cancel()
+        notifPreviewSpring?.cancel()
         animate().cancel()
         animate().setListener(null)
         previewCardFrame.animate().cancel()
@@ -532,7 +538,7 @@ class LockscreenEditorOverlay(context: Context) : FrameLayout(context) {
     fun dismiss(save: Boolean) {
         if (!CaveArtXposedModule.isEditModeActive) return
         stopKeepAwake(); stopContinuousFrameLoop()
-        notifPreviewAnimator?.cancel()
+        notifPreviewSpring?.cancel()
         isLayersSheetVisible = false; layersScrim.visibility = View.GONE
 
         if (save) {
@@ -813,5 +819,5 @@ class LockscreenEditorOverlay(context: Context) : FrameLayout(context) {
         return super.dispatchKeyEvent(event)
     }
 
-    override fun onDetachedFromWindow() { stopKeepAwake(); stopContinuousFrameLoop(); notifPreviewAnimator?.cancel(); super.onDetachedFromWindow() }
+    override fun onDetachedFromWindow() { stopKeepAwake(); stopContinuousFrameLoop(); notifPreviewSpring?.cancel(); super.onDetachedFromWindow() }
 }

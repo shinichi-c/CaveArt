@@ -1,8 +1,5 @@
 package com.android.CaveArt.xposed
 
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
-import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.*
 import android.os.Build
@@ -316,10 +313,12 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
     private var previewExpandedGroupId: String? = null
     private var previewCollapsingGroupId: String? = null
     private var previewExpandProgress: Float = 0f
-    private var previewExpandAnimator: ValueAnimator? = null
+    private val previewExpandHolder = FloatValueHolder(0f)
+    private var previewExpandSpring: SpringAnimation? = null
     private var previewPeekGroupId: String? = null
     private var previewPeekProgress: Float = 0f
-    private var previewPeekAnimator: ValueAnimator? = null
+    private val previewPeekHolder = FloatValueHolder(0f)
+    private var previewPeekSpring: SpringAnimation? = null
 
     private var isCardDragging = false
     private var dragMode = "CLOCK"
@@ -542,58 +541,86 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
     }
 
     private fun togglePreviewExpand(groupId: String) {
-        previewExpandAnimator?.cancel()
+        previewExpandSpring?.cancel()
         if (previewExpandedGroupId == groupId) {
             previewCollapsingGroupId = groupId
             previewExpandedGroupId = null
-            previewExpandAnimator = ValueAnimator.ofFloat(previewExpandProgress, 0f).apply {
-                duration = 210L
-                interpolator = DecelerateInterpolator()
-                addUpdateListener { previewExpandProgress = it.animatedValue as Float; invalidate() }
-                addListener(object : AnimatorListenerAdapter() {
-                    override fun onAnimationEnd(animation: Animator) { previewCollapsingGroupId = null; invalidate() }
-                })
+            previewExpandHolder.value = previewExpandProgress * 100f
+            previewExpandSpring = SpringAnimation(previewExpandHolder).apply {
+                spring = SpringForce(0f).apply {
+                    stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
+                    dampingRatio = 0.85f
+                }
+                addUpdateListener { _, value, _ ->
+                    previewExpandProgress = (value / 100f).coerceIn(0f, 1f)
+                    invalidate()
+                }
+                addEndListener { _, _, _, _ ->
+                    previewCollapsingGroupId = null
+                    previewExpandProgress = 0f
+                    invalidate()
+                }
                 start()
             }
         } else {
             previewCollapsingGroupId = null
             previewExpandedGroupId = groupId
             val startP = if (previewExpandProgress > 0.01f) 0f else previewExpandProgress
-            previewExpandAnimator = ValueAnimator.ofFloat(startP, 1f).apply {
-                duration = 230L
-                interpolator = DecelerateInterpolator()
-                addUpdateListener { previewExpandProgress = it.animatedValue as Float; invalidate() }
+            previewExpandHolder.value = startP * 100f
+            previewExpandSpring = SpringAnimation(previewExpandHolder).apply {
+                spring = SpringForce(100f).apply {
+                    stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
+                    dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING
+                }
+                addUpdateListener { _, value, _ ->
+                    previewExpandProgress = (value / 100f).coerceIn(0f, 1f)
+                    invalidate()
+                }
                 start()
             }
         }
     }
 
     private fun animatePreviewPeek(targetId: String?) {
-        previewPeekAnimator?.cancel()
+        previewPeekSpring?.cancel()
         if (targetId == null) {
-            previewPeekAnimator = ValueAnimator.ofFloat(previewPeekProgress, 0f).apply {
-                duration = 170L
-                interpolator = DecelerateInterpolator()
-                addUpdateListener { previewPeekProgress = it.animatedValue as Float; invalidate() }
-                addListener(object : AnimatorListenerAdapter() {
-                    override fun onAnimationEnd(animation: Animator) { previewPeekGroupId = null; invalidate() }
-                })
+            previewPeekHolder.value = previewPeekProgress * 100f
+            previewPeekSpring = SpringAnimation(previewPeekHolder).apply {
+                spring = SpringForce(0f).apply {
+                    stiffness = M3MotionTokens.FAST_SPATIAL_STIFFNESS
+                    dampingRatio = 0.88f
+                }
+                addUpdateListener { _, value, _ ->
+                    previewPeekProgress = (value / 100f).coerceIn(0f, 1f)
+                    invalidate()
+                }
+                addEndListener { _, _, _, _ ->
+                    previewPeekGroupId = null
+                    previewPeekProgress = 0f
+                    invalidate()
+                }
                 start()
             }
         } else {
             previewPeekGroupId = targetId
-            previewPeekAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 190L
-                interpolator = DecelerateInterpolator()
-                addUpdateListener { previewPeekProgress = it.animatedValue as Float; invalidate() }
+            previewPeekHolder.value = 0f
+            previewPeekSpring = SpringAnimation(previewPeekHolder).apply {
+                spring = SpringForce(100f).apply {
+                    stiffness = M3MotionTokens.FAST_SPATIAL_STIFFNESS
+                    dampingRatio = M3MotionTokens.FAST_SPATIAL_DAMPING
+                }
+                addUpdateListener { _, value, _ ->
+                    previewPeekProgress = (value / 100f).coerceIn(0f, 1.06f)
+                    invalidate()
+                }
                 start()
             }
         }
     }
 
     override fun onDetachedFromWindow() {
-        previewExpandAnimator?.cancel()
-        previewPeekAnimator?.cancel()
+        previewExpandSpring?.cancel()
+        previewPeekSpring?.cancel()
         super.onDetachedFromWindow()
     }
 }

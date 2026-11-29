@@ -8,6 +8,7 @@ import android.content.res.Configuration
 import android.content.res.Resources
 import android.graphics.*
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
@@ -18,6 +19,7 @@ import android.text.TextUtils
 import android.util.TypedValue
 import android.view.*
 import android.widget.*
+import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.FloatValueHolder
 import androidx.dynamicanimation.animation.SpringAnimation
 import androidx.dynamicanimation.animation.SpringForce
@@ -113,22 +115,337 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
     private val cardGapPx = (NotificationThemeSpec.CARD_GAP_DP * density).roundToInt()
     private var maxScrollHeightPx = (600f * density).roundToInt()
 
-    private val cardsScrollView = object : ScrollView(context) {
+    private open inner class M3SpringScrollView(
+        ctx: Context,
+        private val allowEmptyOverscrollCapture: Boolean = true
+    ) : ScrollView(ctx) {
+        private var downRawX = 0f
+        private var downRawY = 0f
+        private var lastRawY = 0f
+        private var overscrollRaw = 0f
+        private var currentStretchY = 0f
+        private var isManualOverscrollDrag = false
+        private var flingBounced = false
+        private val overscrollHolder = FloatValueHolder(0f)
+        private var overscrollSpring: SpringAnimation? = null
+
+        init {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
+
+        private fun disallowParentsIntercept(disallow: Boolean) {
+            var p: ViewParent? = parent
+            while (p != null) {
+                p.requestDisallowInterceptTouchEvent(disallow)
+                p = p.parent
+            }
+        }
+
+        private fun contentScrollRangeY(): Int {
+            val child = getChildAt(0) ?: return 0
+            return max(0, child.height - (height - paddingTop - paddingBottom))
+        }
+
+        private fun applyOverscrollTransform(rawPx: Float) {
+            val child = getChildAt(0) ?: return
+            val maxExtent = 54f * density
+            val damped = M3NotifPhysicsMath.rubberBand(rawPx, maxExtent, dragFactor = 0.52f)
+            currentStretchY = damped
+            if (abs(damped) < 0.25f) {
+                child.translationY = 0f
+                child.scaleY = 1f
+            } else {
+                val h = child.height.toFloat().coerceAtLeast(120f * density)
+                child.pivotX = child.width * 0.5f
+                child.pivotY = if (damped > 0f) 0f else h
+                child.translationY = damped * 0.55f
+                child.scaleY = 1f + (abs(damped) / (h + 160f * density)).coerceAtMost(0.055f)
+            }
+        }
+
+        private fun releaseOverscrollSpring() {
+            if (abs(overscrollRaw) < 0.5f && abs(currentStretchY) < 0.5f) {
+                overscrollRaw = 0f
+                applyOverscrollTransform(0f)
+                return
+            }
+            overscrollSpring?.cancel()
+            overscrollHolder.value = overscrollRaw
+            overscrollSpring = SpringAnimation(overscrollHolder).apply {
+                spring = SpringForce(0f).apply {
+                    stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
+                    dampingRatio = 0.76f
+                }
+                addUpdateListener { _, value, _ ->
+                    overscrollRaw = value
+                    applyOverscrollTransform(value)
+                }
+                addEndListener { _, _, _, _ ->
+                    overscrollRaw = 0f
+                    applyOverscrollTransform(0f)
+                }
+                start()
+            }
+        }
+
+        private fun triggerFlingImpactBounce(impulseVelocity: Float) {
+            overscrollSpring?.cancel()
+            overscrollHolder.value = 0f
+            overscrollSpring = SpringAnimation(overscrollHolder).apply {
+                setStartVelocity(impulseVelocity)
+                spring = SpringForce(0f).apply {
+                    stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
+                    dampingRatio = 0.72f
+                }
+                addUpdateListener { _, value, _ ->
+                    overscrollRaw = value
+                    applyOverscrollTransform(value)
+                }
+                addEndListener { _, _, _, _ ->
+                    overscrollRaw = 0f
+                    applyOverscrollTransform(0f)
+                }
+                start()
+            }
+        }
+
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    overscrollSpring?.cancel()
+                    flingBounced = false
+                    isManualOverscrollDrag = false
+                    downRawX = ev.rawX
+                    downRawY = ev.rawY
+                    lastRawY = ev.rawY
+                    disallowParentsIntercept(true)
+                    return super.onInterceptTouchEvent(ev)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = abs(ev.rawX - downRawX)
+                    val dy = abs(ev.rawY - downRawY)
+                    if (dx > touchSlop && dx > dy * 1.25f) {
+                        return false
+                    }
+                    if (contentScrollRangeY() > 0 && dy > touchSlop * 0.8f && dy > dx * 1.1f) {
+                        lastRawY = ev.rawY
+                        disallowParentsIntercept(true)
+                        super.onInterceptTouchEvent(ev)
+                        return true
+                    }
+                    if (allowEmptyOverscrollCapture && contentScrollRangeY() == 0 && dy > touchSlop && dy > dx * 1.1f) {
+                        isManualOverscrollDrag = true
+                        lastRawY = ev.rawY
+                        disallowParentsIntercept(true)
+                        return true
+                    }
+                    return super.onInterceptTouchEvent(ev)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    disallowParentsIntercept(false)
+                    isManualOverscrollDrag = false
+                }
+            }
+            return super.onInterceptTouchEvent(ev)
+        }
+
+        override fun onTouchEvent(ev: MotionEvent): Boolean {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    overscrollSpring?.cancel()
+                    flingBounced = false
+                    downRawX = ev.rawX
+                    downRawY = ev.rawY
+                    lastRawY = ev.rawY
+                    disallowParentsIntercept(true)
+                    super.onTouchEvent(ev)
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dy = ev.rawY - lastRawY
+                    lastRawY = ev.rawY
+                    if (isManualOverscrollDrag || (allowEmptyOverscrollCapture && contentScrollRangeY() == 0)) {
+                        overscrollRaw += dy
+                        applyOverscrollTransform(overscrollRaw)
+                        return true
+                    }
+                    if (contentScrollRangeY() == 0) return true
+                    flingBounced = false
+                    super.onTouchEvent(ev)
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    disallowParentsIntercept(false)
+                    val wasManual = isManualOverscrollDrag
+                    isManualOverscrollDrag = false
+                    if (!wasManual) super.onTouchEvent(ev)
+                    releaseOverscrollSpring()
+                    return true
+                }
+            }
+            return super.onTouchEvent(ev)
+        }
+
+        override fun overScrollBy(
+            deltaX: Int, deltaY: Int, scrollX: Int, scrollY: Int,
+            scrollRangeX: Int, scrollRangeY: Int,
+            maxOverScrollX: Int, maxOverScrollY: Int, isTouchEvent: Boolean
+        ): Boolean {
+            var adjustedDeltaY = deltaY
+            if (isTouchEvent) {
+                if (overscrollRaw > 0f && adjustedDeltaY > 0) {
+                    val absorb = minOf(overscrollRaw, adjustedDeltaY.toFloat())
+                    overscrollRaw -= absorb
+                    adjustedDeltaY = (adjustedDeltaY - absorb).roundToInt()
+                    applyOverscrollTransform(overscrollRaw)
+                } else if (overscrollRaw < 0f && adjustedDeltaY < 0) {
+                    val absorb = minOf(-overscrollRaw, (-adjustedDeltaY).toFloat())
+                    overscrollRaw += absorb
+                    adjustedDeltaY = (adjustedDeltaY + absorb).roundToInt()
+                    applyOverscrollTransform(overscrollRaw)
+                }
+                val targetY = scrollY + adjustedDeltaY
+                if (targetY < 0) {
+                    overscrollRaw += -targetY.toFloat()
+                    applyOverscrollTransform(overscrollRaw)
+                } else if (targetY > scrollRangeY) {
+                    overscrollRaw -= (targetY - scrollRangeY).toFloat()
+                    applyOverscrollTransform(overscrollRaw)
+                }
+            } else if (adjustedDeltaY != 0) {
+                val targetY = scrollY + adjustedDeltaY
+                if (targetY < 0 && !flingBounced) {
+                    flingBounced = true
+                    triggerFlingImpactBounce((abs(adjustedDeltaY) * 14f * density).coerceIn(220f * density, 1400f * density))
+                } else if (targetY > scrollRangeY && !flingBounced) {
+                    flingBounced = true
+                    triggerFlingImpactBounce(-(abs(adjustedDeltaY) * 14f * density).coerceIn(220f * density, 1400f * density))
+                }
+            }
+            return super.overScrollBy(
+                deltaX, adjustedDeltaY, scrollX, scrollY,
+                scrollRangeX, scrollRangeY, maxOverScrollX, 0, isTouchEvent
+            )
+        }
+
+        override fun onDetachedFromWindow() {
+            overscrollSpring?.cancel()
+            super.onDetachedFromWindow()
+        }
+    }
+
+    private val swipeBackdropFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val swipeBackdropTrashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.8f * density
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val swipeCapsuleRect = RectF()
+    private val swipeTrashPath = Path()
+
+    private fun drawSwipeDeleteCapsule(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, dx: Float) {
+        val spanW = right - left
+        if (spanW <= 0f || abs(dx) < 12f * density) return
+        val threshold = spanW * 0.28f
+        val crossed = abs(dx) >= threshold
+        val hintFrac = (abs(dx) / threshold).coerceIn(0f, 1f)
+        val pillH = minOf(40f * density, (bottom - top) * 0.72f)
+        val cy = (top + bottom) * 0.5f
+        val capsuleSpan = max(pillH, (abs(dx) - 8f * density).coerceAtLeast(pillH))
+        if (dx > 0f) {
+            swipeCapsuleRect.set(left + 4f * density, cy - pillH / 2f, (left + 4f * density + capsuleSpan).coerceAtMost(right), cy + pillH / 2f)
+        } else {
+            swipeCapsuleRect.set((right - 4f * density - capsuleSpan).coerceAtLeast(left), cy - pillH / 2f, right - 4f * density, cy + pillH / 2f)
+        }
+        swipeBackdropFillPaint.color = if (crossed) Color.argb(232, 217, 48, 37) else Color.argb((115 + 85 * hintFrac).roundToInt(), 120, 48, 52)
+        canvas.drawRoundRect(swipeCapsuleRect, pillH / 2f, pillH / 2f, swipeBackdropFillPaint)
+
+        val iconSz = (17f + 3f * hintFrac) * density
+        val iconCx = if (dx > 0f) swipeCapsuleRect.left + 22f * density else swipeCapsuleRect.right - 22f * density
+        val u = iconSz / 24f
+        val tilt = if (crossed) 0f else if (dx > 0f) -10f * (1f - hintFrac) else 10f * (1f - hintFrac)
+        swipeBackdropTrashPaint.color = Color.argb((hintFrac * 255).roundToInt(), 255, 255, 255)
+        canvas.save()
+        if (tilt != 0f) canvas.rotate(tilt, iconCx, cy)
+        canvas.translate(iconCx - iconSz / 2f, cy - iconSz / 2f)
+        canvas.drawLine(4.5f * u, 6.5f * u, 19.5f * u, 6.5f * u, swipeBackdropTrashPaint)
+        swipeTrashPath.rewind()
+        swipeTrashPath.moveTo(9f * u, 6.5f * u); swipeTrashPath.lineTo(9.5f * u, 4f * u)
+        swipeTrashPath.lineTo(14.5f * u, 4f * u); swipeTrashPath.lineTo(15f * u, 6.5f * u)
+        canvas.drawPath(swipeTrashPath, swipeBackdropTrashPaint)
+        canvas.drawRoundRect(6.5f * u, 6.5f * u, 17.5f * u, 19.5f * u, 2.5f * u, 2.5f * u, swipeBackdropTrashPaint)
+        canvas.drawLine(10f * u, 10f * u, 10f * u, 16f * u, swipeBackdropTrashPaint)
+        canvas.drawLine(14f * u, 10f * u, 14f * u, 16f * u, swipeBackdropTrashPaint)
+        canvas.restore()
+    }
+
+    private fun attachM3PressSquish(target: View, targetScale: Float = 0.93f) {
+        val holder = FloatValueHolder(100f)
+        var anim: SpringAnimation? = null
+        target.setOnTouchListener { v, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val toScale = if (ev.actionMasked == MotionEvent.ACTION_DOWN) targetScale else 1f
+                    anim?.cancel()
+                    holder.value = v.scaleX * 100f
+                    anim = SpringAnimation(holder).apply {
+                        spring = SpringForce(toScale * 100f).apply {
+                            stiffness = M3MotionTokens.FAST_SPATIAL_STIFFNESS
+                            dampingRatio = M3MotionTokens.FAST_SPATIAL_DAMPING
+                        }
+                        addUpdateListener { _, value, _ ->
+                            val s = value / 100f
+                            v.scaleX = s
+                            v.scaleY = s
+                        }
+                        start()
+                    }
+                }
+            }
+            false
+        }
+    }
+
+    private var aodMorphProgress: Float = 0f
+    private var aodMorphTarget: Float = 0f
+    private val aodMorphHolder = FloatValueHolder(0f)
+    private var aodMorphSpring: SpringAnimation? = null
+    private var cardOriginRects: Map<String, RectF> = emptyMap()
+
+    private var lastStructureSig: String = ""
+    private var lastBoundExpandedId: String? = null
+    private var pendingLayoutPreDraw: ViewTreeObserver.OnPreDrawListener? = null
+
+    private val cardsScrollView = object : M3SpringScrollView(context, allowEmptyOverscrollCapture = false) {
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val cappedH = MeasureSpec.makeMeasureSpec(maxScrollHeightPx.coerceAtLeast(1), MeasureSpec.AT_MOST)
             super.onMeasure(widthMeasureSpec, cappedH)
         }
     }.apply {
-        isVerticalScrollBarEnabled = false
-        overScrollMode = View.OVER_SCROLL_NEVER
         clipToPadding = false
+        clipChildren = false
         visibility = View.GONE
     }
 
-    private val cardsColumn = LinearLayout(context).apply {
-        orientation = LinearLayout.VERTICAL
-        clipChildren = false
-        clipToPadding = false
+    private val cardsColumn = object : LinearLayout(context) {
+        init {
+            setWillNotDraw(false)
+            orientation = VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            for (i in 0 until childCount) {
+                val child = getChildAt(i)
+                if (child is CaveArtRemoteCardView && child.isClearableCard() && abs(child.translationX) > 12f * density) {
+                    drawSwipeDeleteCapsule(canvas, child.left.toFloat(), child.top.toFloat(), child.right.toFloat(), child.bottom.toFloat(), child.translationX)
+                }
+            }
+        }
     }
 
     private val footerRow = LinearLayout(context).apply {
@@ -217,8 +534,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
     private fun useRemoteCardsMode(): Boolean {
         val style = NotificationStyle.fromId(clockConfig.notificationStyle)
         return style == NotificationStyle.GROUPED_CARDS &&
-            !isDozingState &&
-            dozeAmount < 0.5f &&
+            aodMorphProgress < 0.90f &&
             !CaveArtXposedModule.isEditModeActive &&
             !CaveArtXposedModule.isEditorDismissing &&
             !CaveArtXposedModule.isBouncerShowing &&
@@ -231,9 +547,34 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
         if (visibility != View.VISIBLE || alpha < 0.1f || groups.isEmpty()) return false
         if (useRemoteCardsMode() && cardsScrollView.visibility == View.VISIBLE && cardsScrollView.height > 0) {
             cardsScrollView.getLocationOnScreen(scrollPos)
-            val pad = 6f * density
-            return sx in (scrollPos[0] - pad)..(scrollPos[0] + cardsScrollView.width + pad) &&
-                sy in (scrollPos[1] - pad)..(scrollPos[1] + cardsScrollView.height + pad)
+            val pad = 8f * density
+            if (sx !in (scrollPos[0] - pad)..(scrollPos[0] + cardsScrollView.width + pad) ||
+                sy !in (scrollPos[1] - pad)..(scrollPos[1] + cardsScrollView.height + pad)
+            ) return false
+
+            val childLoc = IntArray(2)
+            var cardsTop = Float.MAX_VALUE
+            var cardsBottom = Float.MIN_VALUE
+            for (i in 0 until cardsColumn.childCount) {
+                val child = cardsColumn.getChildAt(i)
+                if (child.visibility != View.VISIBLE || child.height <= 0) continue
+                if (child === footerRow) {
+                    for (j in 0 until footerRow.childCount) {
+                        val pill = footerRow.getChildAt(j)
+                        if (pill.visibility != View.VISIBLE || pill.width <= 0 || pill.height <= 0) continue
+                        pill.getLocationOnScreen(childLoc)
+                        if (sx in (childLoc[0] - pad)..(childLoc[0] + pill.width + pad) &&
+                            sy in (childLoc[1] - pad)..(childLoc[1] + pill.height + pad)
+                        ) return true
+                    }
+                } else {
+                    child.getLocationOnScreen(childLoc)
+                    cardsTop = minOf(cardsTop, childLoc[1].toFloat())
+                    cardsBottom = maxOf(cardsBottom, (childLoc[1] + child.height).toFloat())
+                }
+            }
+            if (cardsBottom > cardsTop && sy in (cardsTop - pad)..(cardsBottom + pad)) return true
+            return false
         }
         if (lastHitLayout.targets.any { it.bounds.contains(sx, sy) }) return true
         if (!lastHitLayout.totalBounds.isEmpty) {
@@ -244,6 +585,16 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
         return false
     }
 
+    fun dismissPeekIfOpen() {
+        if (peekGroupId != null) animatePeek(null)
+    }
+
+    fun updateCardsContainerPositionOnly() {
+        if (useRemoteCardsMode() && cardsScrollView.visibility == View.VISIBLE) {
+            updateCardsContainerBounds()
+        }
+    }
+
     fun updateConfig(cfg: LockscreenConfig) {
         clockConfig = cfg
         if (NotificationStyle.fromId(cfg.notificationStyle) != NotificationStyle.ICONS_ONLY) {
@@ -252,6 +603,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
         }
         updateVisibilityState()
         syncRemoteCardsContainer()
+        cardViewPool.values.forEach { it.invalidateSurface() }
         invalidate()
     }
 
@@ -273,8 +625,180 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
         }
         if (!useRemoteCardsMode() && cardsScrollView.visibility != View.GONE) {
             cardsScrollView.visibility = View.GONE
+        } else if (useRemoteCardsMode() && cardsScrollView.visibility != View.VISIBLE && groups.isNotEmpty()) {
+            syncRemoteCardsContainer()
         }
         syncProgressWatcher()
+    }
+
+    private fun computeAodTopYPx(): Float {
+        val sh = CaveArtXposedModule.screenH
+        val (fullClockTop, fullClockBottom, fullDateBottom) = CaveArtXposedModule.computeFullClockHeaderMetricsPx(context)
+        val anchorBottom = max(fullClockBottom, fullDateBottom).coerceAtLeast(110f * density)
+        val maxBottom = LockscreenSceneRenderer.computeNotificationsMaxBottomPx(
+            screenH = sh, density = density,
+            udfpsY = CaveArtXposedModule.cachedUdfpsY, udfpsRadius = CaveArtXposedModule.cachedUdfpsRadius
+        )
+        val fullDateTop = if (fullDateBottom > 0f) CaveArtXposedModule.effectiveDateTopMarginPx.toFloat() else -1f
+        return LockscreenSceneRenderer.computeNotificationsTopPx(
+            anchorBottomPx = anchorBottom,
+            notifHeightPx = 30f * density,
+            maxBottomPx = maxBottom,
+            density = density,
+            isCollapsingStyle = false,
+            isIconsOnly = true,
+            clockTopPx = fullClockTop,
+            dateBottomPx = fullDateBottom,
+            dateTopPx = fullDateTop
+        )
+    }
+
+    private fun captureCardOriginRects(): Map<String, RectF> {
+        val map = HashMap<String, RectF>()
+        if (cardsScrollView.visibility != View.VISIBLE) return map
+        val cLoc = IntArray(2)
+        for (i in 0 until cardsColumn.childCount) {
+            val child = cardsColumn.getChildAt(i)
+            if (child is CaveArtRemoteCardView && child.width > 0 && child.height > 0) {
+                val gid = child.boundGroupId() ?: continue
+                child.getLocationOnScreen(cLoc)
+                map[gid] = RectF(cLoc[0].toFloat(), cLoc[1].toFloat(), (cLoc[0] + child.width).toFloat(), (cLoc[1] + child.height).toFloat())
+            }
+        }
+        return map
+    }
+
+    fun updateAmbientState(dozing: Boolean, dozeAmt: Float) {
+        isDozingState = dozing
+        dozeAmount = dozeAmt.coerceIn(0f, 1f)
+        val style = NotificationStyle.fromId(clockConfig.notificationStyle)
+        if ((style != NotificationStyle.GROUPED_CARDS && style != NotificationStyle.FROSTED_PILL) || groups.isEmpty()) {
+            aodMorphProgress = if (dozing || dozeAmount >= 0.5f) 1f else 0f
+            aodMorphTarget = aodMorphProgress
+            updateVisibilityState()
+            invalidate()
+            return
+        }
+
+        val target = if (dozing || dozeAmount >= 0.30f) 1f else 0f
+        if (target == aodMorphTarget && aodMorphSpring?.isRunning == true) {
+            syncProgressWatcher()
+            return
+        }
+        aodMorphTarget = target
+
+        if (target >= 0.5f) {
+            cardOriginRects = captureCardOriginRects()
+            if (expandedGroupId != null) {
+                expandedGroupId = null
+                syncRemoteCardsContainer()
+            }
+        } else if (cardsScrollView.visibility != View.VISIBLE) {
+            cardsScrollView.visibility = View.VISIBLE
+            syncRemoteCardsContainer()
+        }
+
+        aodMorphSpring?.cancel()
+        aodMorphHolder.value = aodMorphProgress * 100f
+        aodMorphSpring = SpringAnimation(aodMorphHolder).apply {
+            spring = SpringForce(target * 100f).apply {
+                stiffness = if (target >= 0.5f) 250f else 300f
+                dampingRatio = if (target >= 0.5f) 0.84f else 0.80f
+            }
+            addUpdateListener { _, value, _ ->
+                aodMorphProgress = (value / 100f).coerceIn(0f, 1.04f)
+                applyAodMorphTransform()
+            }
+            addEndListener { _, _, _, _ ->
+                aodMorphProgress = target
+                applyAodMorphTransform()
+                syncProgressWatcher()
+            }
+            start()
+        }
+        syncProgressWatcher()
+    }
+
+    fun resetAmbientStateImmediate() {
+        aodMorphSpring?.cancel()
+        isDozingState = false
+        dozeAmount = 0f
+        aodMorphProgress = 0f
+        aodMorphTarget = 0f
+        applyAodMorphTransform()
+        updateVisibilityState()
+        invalidate()
+    }
+
+    private fun applyAodMorphTransform() {
+        val p = aodMorphProgress.coerceIn(0f, 1f)
+        val style = NotificationStyle.fromId(clockConfig.notificationStyle)
+        if (style != NotificationStyle.GROUPED_CARDS) {
+            invalidate()
+            return
+        }
+
+        if (p <= 0.005f) {
+            cardsScrollView.visibility = if (useRemoteCardsMode()) View.VISIBLE else View.GONE
+            for (i in 0 until cardsColumn.childCount) {
+                val c = cardsColumn.getChildAt(i)
+                c.translationX = 0f
+                c.translationY = 0f
+                c.scaleX = 1f
+                c.scaleY = 1f
+                c.alpha = 1f
+                if (c is CaveArtRemoteCardView) c.invalidateSurface()
+            }
+            footerRow.alpha = 1f
+            footerRow.scaleX = 1f
+            footerRow.scaleY = 1f
+            invalidate()
+            return
+        }
+
+        if (p >= 0.90f) {
+            if (cardsScrollView.visibility != View.GONE) cardsScrollView.visibility = View.GONE
+            invalidate()
+            return
+        }
+
+        if (cardsScrollView.visibility != View.VISIBLE) cardsScrollView.visibility = View.VISIBLE
+        val aodTopY = computeAodTopYPx()
+        val slots = NotificationKitRenderer.computeAodIconStripLayout(groups, CaveArtXposedModule.screenW / 2f, aodTopY, density)
+        val slotById = slots.associateBy { it.group.groupId }
+        val fallbackTargetY = aodTopY + 15f * density
+        val fallbackTargetX = CaveArtXposedModule.screenW / 2f
+        val svLoc = IntArray(2)
+        cardsScrollView.getLocationOnScreen(svLoc)
+
+        val cardAlpha = (1f - M3NotifPhysicsMath.windowedProgress(p, 0.0f, 0.68f)).coerceIn(0f, 1f)
+        val cardScale = (1f - 0.65f * p).coerceAtLeast(0.28f)
+
+        for (i in 0 until cardsColumn.childCount) {
+            val child = cardsColumn.getChildAt(i)
+            if (child is CaveArtRemoteCardView) {
+                val gid = child.boundGroupId()
+                val target = gid?.let { slotById[it] }
+                val txTarget = target?.targetCenterX ?: fallbackTargetX
+                val tyTarget = target?.targetCenterY ?: fallbackTargetY
+                val cardCenterX = svLoc[0] + (child.left + child.right) * 0.5f
+                val cardCenterY = svLoc[1] + (child.top + child.bottom) * 0.5f - cardsScrollView.scrollY
+
+                child.pivotX = child.width * 0.5f
+                child.pivotY = child.height * 0.5f
+                child.translationX = (txTarget - cardCenterX) * p
+                child.translationY = (tyTarget - cardCenterY) * p
+                child.scaleX = cardScale
+                child.scaleY = cardScale
+                child.alpha = cardAlpha
+            } else if (child === footerRow) {
+                footerRow.alpha = (1f - M3NotifPhysicsMath.windowedProgress(p, 0.0f, 0.40f)).coerceIn(0f, 1f)
+                val fs = 1f - 0.30f * p
+                footerRow.scaleX = fs
+                footerRow.scaleY = fs
+            }
+        }
+        invalidate()
     }
 
     private fun syncProgressWatcher() {
@@ -322,12 +846,57 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             overflowGroups = groups.drop(maxCards)
         }
 
+        val hasClearable = groups.any { it.isClearable }
+        val newStructureSig = "${expandedGroupId ?: ""}|${visibleGroups.joinToString(",") { "${it.groupId}:${it.count}" }}|${overflowGroups.size}|$hasClearable"
+        val structureChanged = newStructureSig != lastStructureSig
+
+        val prevCardBounds = HashMap<String, Rect>()
+        var prevFooterTop: Int? = null
+        val prevExpandedId = lastBoundExpandedId
+        val wasScrollVisible = cardsScrollView.visibility == View.VISIBLE && cardsColumn.isLaidOut
+
+        if (structureChanged && wasScrollVisible) {
+            for (i in 0 until cardsColumn.childCount) {
+                val c = cardsColumn.getChildAt(i)
+                if (c is CaveArtRemoteCardView) {
+                    val gid = c.boundGroupId()
+                    if (gid != null && c.height > 0) {
+                        val visualH = if (c.animatedClipHeight > 0f) c.animatedClipHeight.roundToInt() else c.height
+                        prevCardBounds[gid] = Rect(c.left, c.top, c.right, c.top + visualH)
+                    }
+                } else if (c === footerRow && footerRow.height > 0) {
+                    prevFooterTop = footerRow.top
+                }
+            }
+        }
+
+        lastStructureSig = newStructureSig
+        lastBoundExpandedId = expandedGroupId
+
+        if (!structureChanged) {
+            visibleGroups.forEach { group ->
+                cardViewPool[group.groupId]?.bind(group, group.groupId == expandedGroupId)
+            }
+            updateCardsContainerBounds()
+            return
+        }
+
+        pendingLayoutPreDraw?.let {
+            cardsColumn.viewTreeObserver.removeOnPreDrawListener(it)
+            pendingLayoutPreDraw = null
+        }
+
         cardsColumn.removeAllViews()
         visibleGroups.forEachIndexed { idx, group ->
             val card = cardViewPool.getOrPut(group.groupId) {
                 CaveArtRemoteCardView(context)
             }
             (card.parent as? ViewGroup)?.removeView(card)
+            card.cancelLayoutAnimations()
+            card.alpha = 1f
+            card.translationY = 0f
+            card.scaleX = 1f
+            card.scaleY = 1f
             val isExpanded = group.groupId == expandedGroupId
             card.bind(group, isExpanded)
             val lp = LinearLayout.LayoutParams(-1, -2).apply {
@@ -336,7 +905,6 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             cardsColumn.addView(card, lp)
         }
 
-        val hasClearable = groups.any { it.isClearable }
         if (overflowGroups.isNotEmpty() || hasClearable) {
             val isNight = NotificationKitRenderer.isSystemNightMode(context)
             val (primInk, _) = NotificationKitRenderer.resolveSurfaceTextColors(
@@ -357,6 +925,8 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             }
 
             footerRow.removeAllViews()
+            footerRow.translationY = 0f
+            footerRow.alpha = 1f
 
             if (overflowGroups.isNotEmpty()) {
                 overflowIconsPill.removeAllViews()
@@ -385,6 +955,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
                             }
                         }
                     }
+                    attachM3PressSquish(iv, targetScale = 0.86f)
                     overflowIconsPill.addView(
                         iv,
                         LinearLayout.LayoutParams(iconSz, iconSz).apply {
@@ -410,6 +981,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
                             }
                         }
                     }
+                    attachM3PressSquish(moreTxt, targetScale = 0.90f)
                     overflowIconsPill.addView(moreTxt, LinearLayout.LayoutParams(-2, -2))
                 }
                 overflowIconsPill.visibility = View.VISIBLE
@@ -426,6 +998,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             if (hasClearable) {
                 clearAllFooterPill.setTextColor(primInk)
                 clearAllFooterPill.background = pillBg()
+                attachM3PressSquish(clearAllFooterPill, targetScale = 0.93f)
                 (clearAllFooterPill.parent as? ViewGroup)?.removeView(clearAllFooterPill)
                 footerRow.addView(
                     clearAllFooterPill,
@@ -441,6 +1014,84 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
                     topMargin = (10f * density).roundToInt()
                 }
             )
+        }
+
+        if (prevCardBounds.isNotEmpty()) {
+            val toggledId = if (prevExpandedId != expandedGroupId) (expandedGroupId ?: prevExpandedId) else null
+            val listener = object : ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    cardsColumn.viewTreeObserver.removeOnPreDrawListener(this)
+                    if (pendingLayoutPreDraw === this) pendingLayoutPreDraw = null
+
+                    var appearIdx = 0
+                    for (i in 0 until cardsColumn.childCount) {
+                        val child = cardsColumn.getChildAt(i)
+                        if (child is CaveArtRemoteCardView) {
+                            val gid = child.boundGroupId()
+                            val oldRect = gid?.let { prevCardBounds[it] }
+                            if (oldRect != null) {
+                                val dy = (oldRect.top - child.top).toFloat()
+                                if (abs(dy) > 1f) {
+                                    child.translationY = dy
+                                    SpringAnimation(child, DynamicAnimation.TRANSLATION_Y, 0f).apply {
+                                        spring.stiffness = 300f
+                                        spring.dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING
+                                        start()
+                                    }
+                                }
+                                if (gid == toggledId && abs(oldRect.height() - child.height) > 4) {
+                                    child.startHeightMorphSpring(oldRect.height().toFloat(), child.height.toFloat())
+                                    if (expandedGroupId != null && gid == expandedGroupId) {
+                                        child.playExpandEntranceChoreography()
+                                    }
+                                }
+                            } else {
+                                val staggerK = appearIdx.coerceAtMost(4)
+                                appearIdx++
+                                child.alpha = 0f
+                                child.scaleX = 0.93f
+                                child.scaleY = 0.93f
+                                child.translationY = if (toggledId != null) (20f + staggerK * 8f) * density else -(14f + staggerK * 6f) * density
+                                val stf = (310f - staggerK * 26f).coerceAtLeast(220f)
+                                SpringAnimation(child, DynamicAnimation.TRANSLATION_Y, 0f).apply {
+                                    spring.stiffness = stf; spring.dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING; start()
+                                }
+                                SpringAnimation(child, DynamicAnimation.SCALE_X, 1f).apply {
+                                    spring.stiffness = stf; spring.dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING; start()
+                                }
+                                SpringAnimation(child, DynamicAnimation.SCALE_Y, 1f).apply {
+                                    spring.stiffness = stf; spring.dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING; start()
+                                }
+                                SpringAnimation(child, DynamicAnimation.ALPHA, 1f).apply {
+                                    spring.stiffness = M3MotionTokens.DEFAULT_EFFECTS_STIFFNESS; spring.dampingRatio = M3MotionTokens.DEFAULT_EFFECTS_DAMPING; start()
+                                }
+                            }
+                        } else if (child === footerRow) {
+                            if (prevFooterTop != null) {
+                                val dy = (prevFooterTop - footerRow.top).toFloat()
+                                if (abs(dy) > 1f) {
+                                    footerRow.translationY = dy
+                                    SpringAnimation(footerRow, DynamicAnimation.TRANSLATION_Y, 0f).apply {
+                                        spring.stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
+                                        spring.dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING
+                                        start()
+                                    }
+                                }
+                            } else {
+                                footerRow.alpha = 0f
+                                SpringAnimation(footerRow, DynamicAnimation.ALPHA, 1f).apply {
+                                    spring.stiffness = M3MotionTokens.DEFAULT_EFFECTS_STIFFNESS
+                                    spring.dampingRatio = M3MotionTokens.DEFAULT_EFFECTS_DAMPING
+                                    start()
+                                }
+                            }
+                        }
+                    }
+                    return true
+                }
+            }
+            pendingLayoutPreDraw = listener
+            cardsColumn.viewTreeObserver.addOnPreDrawListener(listener)
         }
 
         updateCardsContainerBounds()
@@ -547,7 +1198,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
                 cachedWallpaperThumb = thumb
                 cachedWallpaperColors = wmColors
                 if (old != null && old !== thumb && !old.isRecycled) old.recycle()
-                cardViewPool.values.forEach { it.invalidate() }
+                cardViewPool.values.forEach { it.invalidateSurface() }
                 invalidate()
             }
         }.start()
@@ -577,11 +1228,16 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
     }
 
     override fun onDetachedFromWindow() {
+        pendingLayoutPreDraw?.let {
+            cardsColumn.viewTreeObserver.removeOnPreDrawListener(it)
+            pendingLayoutPreDraw = null
+        }
         progressWatcherActive = false
         progressWatcherHandler.removeCallbacks(progressWatcherRunnable)
         CaveArtNotifSystemBridge.removeListener(notifListener)
         swipeSpring?.cancel()
         expandSpring?.cancel()
+        aodMorphSpring?.cancel()
         peekSpring?.cancel()
         collapseSpring?.cancel()
         pressSpring?.cancel()
@@ -644,11 +1300,32 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             return
         }
 
-        if (useRemoteCardsMode()) {
-            if (cardsScrollView.visibility != View.VISIBLE) {
-                syncRemoteCardsContainer()
-            } else {
-                updateCardsContainerBounds()
+        if (style == NotificationStyle.GROUPED_CARDS) {
+            if (useRemoteCardsMode()) {
+                if (cardsScrollView.visibility != View.VISIBLE) {
+                    syncRemoteCardsContainer()
+                } else {
+                    updateCardsContainerBounds()
+                }
+            } else if (cardsScrollView.visibility != View.GONE) {
+                cardsScrollView.visibility = View.GONE
+            }
+
+            val effMorph = max(aodMorphProgress, if (isDozingState || dozeAmount >= 0.90f) 1f else 0f)
+            if (effMorph > 0.01f) {
+                getLocationOnScreen(screenPos)
+                canvas.save()
+                canvas.translate(-screenPos[0].toFloat(), -screenPos[1].toFloat())
+                NotificationKitRenderer.drawAodMorphIcons(
+                    canvas = canvas,
+                    groups = groups,
+                    centerX = CaveArtXposedModule.screenW / 2f,
+                    aodTopY = computeAodTopYPx(),
+                    density = density,
+                    aodMorphProgress = effMorph,
+                    cardOriginRects = cardOriginRects
+                )
+                canvas.restore()
             }
             lastHitLayout = NotificationHitLayout()
             return
@@ -721,7 +1398,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             peekGroupId = peekGroupId,
             peekProgress = peekProgress,
             peekSwipeOffsetPx = peekSwipeOffsetPx,
-            dozeAmount = dozeAmount,
+            dozeAmount = max(dozeAmount, aodMorphProgress),
             pressedTarget = pressedTarget,
             pressScale = pressScale,
             newGroupIds = newGroupIds,
@@ -890,14 +1567,14 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
 
     private fun animatePress(target: Float) {
         pressSpring?.cancel()
-        pressHolder.value = pressScale
+        pressHolder.value = pressScale * 100f
         pressSpring = SpringAnimation(pressHolder).apply {
-            spring = SpringForce(target).apply {
-                stiffness = 650f
-                dampingRatio = 0.72f
+            spring = SpringForce(target * 100f).apply {
+                stiffness = M3MotionTokens.FAST_SPATIAL_STIFFNESS
+                dampingRatio = M3MotionTokens.FAST_SPATIAL_DAMPING
             }
             addUpdateListener { _, value, _ ->
-                pressScale = value
+                pressScale = value / 100f
                 invalidate()
             }
             start()
@@ -909,12 +1586,12 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
         entryProgress = 0f
         entryHolder.value = 0f
         entrySpring = SpringAnimation(entryHolder).apply {
-            spring = SpringForce(1f).apply {
-                stiffness = 380f
-                dampingRatio = 0.84f
+            spring = SpringForce(100f).apply {
+                stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
+                dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING
             }
             addUpdateListener { _, value, _ ->
-                entryProgress = value.coerceIn(0f, 1.05f)
+                entryProgress = (value / 100f).coerceIn(0f, 1.05f)
                 invalidate()
             }
             addEndListener { _, _, _, _ ->
@@ -1003,8 +1680,8 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             peekHolder.value = peekProgress * 100f
             peekSpring = SpringAnimation(peekHolder).apply {
                 spring = SpringForce(0f).apply {
-                    stiffness = 520f
-                    dampingRatio = 0.85f
+                    stiffness = M3MotionTokens.FAST_SPATIAL_STIFFNESS
+                    dampingRatio = 0.88f
                 }
                 addUpdateListener { _, value, _ ->
                     peekProgress = (value / 100f).coerceIn(0f, 1f)
@@ -1024,11 +1701,11 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             peekHolder.value = 0f
             peekSpring = SpringAnimation(peekHolder).apply {
                 spring = SpringForce(100f).apply {
-                    stiffness = 420f
-                    dampingRatio = 0.74f
+                    stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
+                    dampingRatio = 0.76f
                 }
                 addUpdateListener { _, value, _ ->
-                    peekProgress = (value / 100f).coerceIn(0f, 1.04f)
+                    peekProgress = (value / 100f).coerceIn(0f, 1.06f)
                     invalidate()
                 }
                 start()
@@ -1042,8 +1719,8 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
         swipeSpring = SpringAnimation(swipeHolder).apply {
             setStartVelocity(velocityPx)
             spring = SpringForce(to).apply {
-                stiffness = if (to == 0f) 460f else 620f
-                dampingRatio = if (to == 0f) 0.76f else 0.92f
+                stiffness = M3MotionTokens.FAST_SPATIAL_STIFFNESS
+                dampingRatio = if (to == 0f) M3MotionTokens.FAST_SPATIAL_DAMPING else 0.90f
             }
             addUpdateListener { _, value, _ ->
                 if (isPeek) peekSwipeOffsetPx = value else swipeOffsetPx = value
@@ -1063,16 +1740,21 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
         private val msg: LockNotifMessage,
         private val fallbackIntent: android.app.PendingIntent?
     ) : FrameLayout(ctx) {
+        private val slotBody = FrameLayout(ctx)
         private var startX = 0f
         private var startY = 0f
         private var swiping = false
         private var crossed = false
         private var tracker: VelocityTracker? = null
         private var springAnim: SpringAnimation? = null
+        private val pressHolder = FloatValueHolder(100f)
+        private var slotPressSpring: SpringAnimation? = null
 
         init {
+            setWillNotDraw(false)
+            clipChildren = false
             val isNight = NotificationKitRenderer.isSystemNightMode(ctx)
-            background = GradientDrawable().apply {
+            slotBody.background = GradientDrawable().apply {
                 setColor(if (isNight) Color.argb(24, 255, 255, 255) else Color.argb(52, 255, 255, 255))
                 cornerRadius = 18f * density
                 setStroke(
@@ -1080,17 +1762,47 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
                     if (isNight) Color.argb(30, 255, 255, 255) else Color.argb(22, 20, 22, 26)
                 )
             }
-            clipToOutline = true
-            outlineProvider = object : ViewOutlineProvider() {
+            slotBody.clipToOutline = true
+            slotBody.outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) {
                     outline.setRoundRect(0, 0, view.width, view.height, 18f * density)
                 }
             }
+            addView(slotBody, LayoutParams(-1, -2))
+        }
+
+        fun setContentView(v: View) {
+            slotBody.removeAllViews()
+            slotBody.addView(v, LayoutParams(-1, -2))
         }
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val slotMaxH = MeasureSpec.makeMeasureSpec((300f * density).roundToInt(), MeasureSpec.AT_MOST)
             super.onMeasure(widthMeasureSpec, slotMaxH)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            if (msg.isClearable && abs(slotBody.translationX) > 12f * density) {
+                drawSwipeDeleteCapsule(canvas, 0f, 0f, width.toFloat(), height.toFloat(), slotBody.translationX)
+            }
+        }
+
+        private fun animateSlotPress(targetScale: Float) {
+            slotPressSpring?.cancel()
+            pressHolder.value = slotBody.scaleX * 100f
+            slotPressSpring = SpringAnimation(pressHolder).apply {
+                spring = SpringForce(targetScale * 100f).apply {
+                    stiffness = M3MotionTokens.FAST_SPATIAL_STIFFNESS
+                    dampingRatio = M3MotionTokens.FAST_SPATIAL_DAMPING
+                }
+                addUpdateListener { _, value, _ ->
+                    val s = value / 100f
+                    slotBody.scaleX = s
+                    slotBody.scaleY = s
+                }
+                start()
+            }
         }
 
         private fun setParentsDisallowIntercept(disallow: Boolean) {
@@ -1111,18 +1823,24 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
                     startY = ev.rawY
                     swiping = false
                     crossed = false
+                    animateSlotPress(0.978f)
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = ev.rawX - startX
                     val dy = ev.rawY - startY
-                    if (msg.isClearable && abs(dx) > touchSlop * 0.65f && abs(dx) > abs(dy) * 0.9f) {
+                    if (abs(dy) > touchSlop * 0.7f && abs(dy) > abs(dx)) {
+                        animateSlotPress(1f)
+                    }
+                    if (abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.35f) {
                         swiping = true
-                        startX = ev.rawX - translationX
+                        animateSlotPress(1f)
+                        startX = ev.rawX - slotBody.translationX
                         setParentsDisallowIntercept(true)
                         return true
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    animateSlotPress(1f)
                     tracker?.recycle()
                     tracker = null
                 }
@@ -1140,51 +1858,73 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
                     startY = ev.rawY
                     swiping = false
                     crossed = false
+                    animateSlotPress(0.978f)
                     return true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = ev.rawX - startX
                     val dy = ev.rawY - startY
-                    if (!swiping && msg.isClearable && abs(dx) > touchSlop * 0.65f && abs(dx) > abs(dy) * 0.9f) {
+                    if (!swiping && abs(dy) > touchSlop * 0.7f && abs(dy) > abs(dx)) {
+                        animateSlotPress(1f)
+                    }
+                    if (!swiping && abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.35f) {
                         swiping = true
-                        startX = ev.rawX - translationX
+                        animateSlotPress(1f)
+                        startX = ev.rawX - slotBody.translationX
                         setParentsDisallowIntercept(true)
                     }
                     if (swiping) {
                         val moveX = ev.rawX - startX
-                        translationX = moveX
-                        alpha = (1f - abs(moveX) / (width.coerceAtLeast(1) * 0.72f)).coerceIn(0.15f, 1f)
-                        val nowCrossed = abs(moveX) >= width * 0.28f
-                        if (nowCrossed != crossed) {
-                            crossed = nowCrossed
-                            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        if (msg.isClearable) {
+                            slotBody.translationX = moveX
+                            val frac = (abs(moveX) / (width.coerceAtLeast(1) * 0.72f)).coerceIn(0f, 1f)
+                            slotBody.alpha = (1f - frac * 0.85f).coerceIn(0.15f, 1f)
+                            slotBody.scaleX = 1f - 0.02f * frac
+                            slotBody.scaleY = 1f - 0.02f * frac
+                            slotBody.rotation = (moveX / width.coerceAtLeast(1)).coerceIn(-1f, 1f) * 1.1f
+                            val nowCrossed = abs(moveX) >= width * 0.28f
+                            if (nowCrossed != crossed) {
+                                crossed = nowCrossed
+                                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            }
+                        } else {
+                            slotBody.translationX = M3NotifPhysicsMath.rubberBand(moveX, 48f * density)
                         }
+                        invalidate()
                         return true
                     }
                     return true
                 }
                 MotionEvent.ACTION_UP -> {
                     setParentsDisallowIntercept(false)
+                    animateSlotPress(1f)
                     tracker?.computeCurrentVelocity(1000)
                     val vx = tracker?.xVelocity ?: 0f
                     tracker?.recycle()
                     tracker = null
                     if (swiping) {
                         swiping = false
+                        val curX = slotBody.translationX
                         val threshold = width * 0.28f
-                        val fling = abs(vx) > 1400f && ((vx > 0f && translationX > 0f) || (vx < 0f && translationX < 0f))
-                        if (msg.isClearable && (abs(translationX) > threshold || fling)) {
+                        val fling = abs(vx) > 1400f && ((vx > 0f && curX > 0f) || (vx < 0f && curX < 0f))
+                        if (msg.isClearable && (abs(curX) > threshold || fling)) {
                             performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                            val endX = if (translationX >= 0f) width.toFloat() else -width.toFloat()
-                            animateSlotX(translationX, endX, vx) {
-                                translationX = 0f
-                                alpha = 1f
+                            val endX = if (curX >= 0f) width.toFloat() else -width.toFloat()
+                            animateSlotX(curX, endX, vx) {
+                                slotBody.translationX = 0f
+                                slotBody.alpha = 1f
+                                slotBody.scaleX = 1f
+                                slotBody.scaleY = 1f
+                                slotBody.rotation = 0f
                                 CaveArtNotifSystemBridge.dismissMessage(context, groupId, msg.key)
                             }
                         } else {
-                            animateSlotX(translationX, 0f, vx) {
-                                translationX = 0f
-                                alpha = 1f
+                            animateSlotX(curX, 0f, vx) {
+                                slotBody.translationX = 0f
+                                slotBody.alpha = 1f
+                                slotBody.scaleX = 1f
+                                slotBody.scaleY = 1f
+                                slotBody.rotation = 0f
                             }
                         }
                         return true
@@ -1204,13 +1944,17 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     setParentsDisallowIntercept(false)
+                    animateSlotPress(1f)
                     tracker?.recycle()
                     tracker = null
                     if (swiping) {
                         swiping = false
-                        animateSlotX(translationX, 0f, 0f) {
-                            translationX = 0f
-                            alpha = 1f
+                        animateSlotX(slotBody.translationX, 0f, 0f) {
+                            slotBody.translationX = 0f
+                            slotBody.alpha = 1f
+                            slotBody.scaleX = 1f
+                            slotBody.scaleY = 1f
+                            slotBody.rotation = 0f
                         }
                     }
                     return true
@@ -1225,20 +1969,30 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             springAnim = SpringAnimation(holder).apply {
                 setStartVelocity(vx)
                 spring = SpringForce(to).apply {
-                    stiffness = if (to == 0f) 460f else 620f
-                    dampingRatio = if (to == 0f) 0.76f else 0.92f
+                    stiffness = M3MotionTokens.FAST_SPATIAL_STIFFNESS
+                    dampingRatio = if (to == 0f) M3MotionTokens.FAST_SPATIAL_DAMPING else 0.90f
                 }
                 addUpdateListener { _, value, _ ->
-                    translationX = value
-                    alpha = if (to == 0f) {
-                        (1f - abs(value) / (width.coerceAtLeast(1) * 0.72f)).coerceIn(0.15f, 1f)
-                    } else {
-                        (1f - abs(value) / (width.coerceAtLeast(1) * 0.85f)).coerceIn(0f, 1f)
-                    }
+                    slotBody.translationX = value
+                    val frac = (abs(value) / (width.coerceAtLeast(1) * 0.72f)).coerceIn(0f, 1f)
+                    slotBody.alpha = if (to == 0f) (1f - frac * 0.85f).coerceIn(0.15f, 1f) else (1f - frac).coerceIn(0f, 1f)
+                    slotBody.scaleX = 1f - 0.02f * frac
+                    slotBody.scaleY = 1f - 0.02f * frac
+                    slotBody.rotation = (value / width.coerceAtLeast(1)).coerceIn(-1f, 1f) * 1.1f
+                    invalidate()
                 }
-                addEndListener { _, _, _, _ -> onEnd() }
+                addEndListener { _, _, _, _ ->
+                    invalidate()
+                    onEnd()
+                }
                 start()
             }
+        }
+
+        override fun onDetachedFromWindow() {
+            springAnim?.cancel()
+            slotPressSpring?.cancel()
+            super.onDetachedFromWindow()
         }
     }
 
@@ -1323,38 +2077,14 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
         }
 
         private var groupScrollMaxPx = (290f * density).roundToInt()
-        private var scrollStartX = 0f
-        private var scrollStartY = 0f
-        private val groupScrollView = object : ScrollView(ctx) {
+        private val groupScrollView = object : M3SpringScrollView(ctx, allowEmptyOverscrollCapture = false) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 val cap = MeasureSpec.makeMeasureSpec(groupScrollMaxPx.coerceAtLeast(1), MeasureSpec.AT_MOST)
                 super.onMeasure(widthMeasureSpec, cap)
             }
-
-            override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
-                when (ev.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        scrollStartX = ev.rawX
-                        scrollStartY = ev.rawY
-                        if (canScrollVertically(1) || canScrollVertically(-1)) {
-                            parent?.requestDisallowInterceptTouchEvent(true)
-                        }
-                        return super.onInterceptTouchEvent(ev)
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        val dx = abs(ev.rawX - scrollStartX)
-                        val dy = abs(ev.rawY - scrollStartY)
-                        if (dx > touchSlop * 0.65f && dx > dy * 0.9f) {
-                            return false
-                        }
-                        return super.onInterceptTouchEvent(ev)
-                    }
-                }
-                return super.onInterceptTouchEvent(ev)
-            }
         }.apply {
-            isVerticalScrollBarEnabled = true
-            overScrollMode = View.OVER_SCROLL_ALWAYS
+            clipToPadding = false
+            clipChildren = false
             visibility = View.GONE
         }
 
@@ -1383,6 +2113,11 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
         private var cardVelocityTracker: VelocityTracker? = null
         private var crossedThreshold = false
         private var cardSwipeSpring: SpringAnimation? = null
+        private val cardPressHolder = FloatValueHolder(100f)
+        private var cardPressSpring: SpringAnimation? = null
+        var animatedClipHeight: Float = -1f
+        private var clipSpring: SpringAnimation? = null
+        private val clipHolder = FloatValueHolder(0f)
 
         private inner class InflatedSlot(
             var key: String,
@@ -1391,17 +2126,188 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             var expanded: Boolean,
             var sbn: StatusBarNotification?,
             var actionSig: String,
-            var view: View
+            var view: View,
+            var wrapper: SwipeableMessageSlotLayout? = null
         )
 
+        fun boundGroupId(): String? = boundGroup?.groupId
+        fun isClearableCard(): Boolean = boundGroup?.isClearable == true
+
+        private val cardSurfaceDrawable = object : Drawable() {
+            override fun draw(canvas: Canvas) {
+                val w = width.toFloat()
+                val h = if (animatedClipHeight > 0f) animatedClipHeight.coerceAtLeast(4f) else height.toFloat()
+                if (w < 4f || h < 4f) return
+                getLocationOnScreen(cardLoc)
+                NotificationKitRenderer.drawSingleCardSurface(
+                    canvas = canvas,
+                    width = w,
+                    height = h,
+                    cornerRadius = cornerPx,
+                    config = clockConfig,
+                    screenW = CaveArtXposedModule.screenW,
+                    screenH = CaveArtXposedModule.screenH,
+                    viewLocX = cardLoc[0].toFloat(),
+                    viewLocY = cardLoc[1].toFloat(),
+                    density = density,
+                    wallpaperBitmap = cachedWallpaperThumb,
+                    wallpaperZoom = CaveArtXposedModule.activeClock?.telemetryZoom ?: LockscreenLayoutSpec.DEFAULT_WALLPAPER_ZOOM,
+                    fallbackColors = cachedWallpaperColors,
+                    isNightMode = NotificationKitRenderer.isSystemNightMode(context),
+                    alphaScale = 1f,
+                    isPressed = isPressed
+                )
+            }
+
+            override fun setAlpha(alpha: Int) {}
+            override fun setColorFilter(colorFilter: ColorFilter?) {}
+            @Deprecated("Deprecated in Java")
+            override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+        }
+
+        fun invalidateSurface() {
+            val targetH = if (animatedClipHeight > 0f) animatedClipHeight.roundToInt().coerceAtLeast(1) else height.coerceAtLeast(1)
+            cardSurfaceDrawable.setBounds(0, 0, width.coerceAtLeast(1), targetH)
+            cardSurfaceDrawable.invalidateSelf()
+            invalidate()
+        }
+
+        fun cancelLayoutAnimations() {
+            clipSpring?.cancel()
+            clipSpring = null
+            animatedClipHeight = -1f
+            cardPressSpring?.cancel()
+            cardSwipeSpring?.cancel()
+            if (footerRow.parent === cardsColumn) footerRow.translationY = 0f
+            invalidateOutline()
+        }
+
+        fun startHeightMorphSpring(fromHeight: Float, toHeight: Float) {
+            val startH = if (animatedClipHeight > 0f) animatedClipHeight else fromHeight
+            val isCollapsing = toHeight < startH
+            val syncFooterDirect = (footerRow.parent === cardsColumn && cardsColumn.childCount <= 2)
+            clipSpring?.cancel()
+            animatedClipHeight = startH
+            if (isCollapsing) {
+                bottom = top + startH.roundToInt().coerceAtLeast(1)
+            }
+            if (syncFooterDirect) {
+                footerRow.translationY = startH - toHeight
+            }
+            clipHolder.value = startH
+            clipSpring = SpringAnimation(clipHolder).apply {
+                spring = SpringForce(toHeight).apply {
+                    stiffness = 285f
+                    dampingRatio = 0.82f
+                }
+                addUpdateListener { _, value, _ ->
+                    animatedClipHeight = value.coerceAtLeast(4f * density)
+                    if (isCollapsing) {
+                        bottom = top + animatedClipHeight.roundToInt().coerceAtLeast(1)
+                    }
+                    if (syncFooterDirect) {
+                        footerRow.translationY = animatedClipHeight - toHeight
+                    }
+                    invalidateOutline()
+                    invalidateSurface()
+                    if (expandedGroupId != null) {
+                        val collapsedEst = NotificationKitRenderer.measureTotalHeightPx(
+                            groups = groups, config = clockConfig, density = density, screenW = CaveArtXposedModule.screenW
+                        )
+                        val delta = max(0f, animatedClipHeight - collapsedEst)
+                        if (abs(delta - lastExpansionDeltaPx) > 1.5f) {
+                            lastExpansionDeltaPx = delta
+                            CaveArtXposedModule.updateMediaCarouselPushForExpansion(delta)
+                        }
+                    }
+                }
+                addEndListener { _, _, _, _ ->
+                    animatedClipHeight = -1f
+                    if (isCollapsing) {
+                        bottom = top + toHeight.roundToInt().coerceAtLeast(1)
+                    }
+                    if (syncFooterDirect) {
+                        footerRow.translationY = 0f
+                    }
+                    invalidateOutline()
+                    invalidateSurface()
+                }
+                start()
+            }
+        }
+
+        fun playExpandEntranceChoreography() {
+            if (groupHeaderBar.visibility == View.VISIBLE) {
+                groupHeaderBar.alpha = 0f
+                SpringAnimation(groupHeaderBar, DynamicAnimation.ALPHA, 1f).apply {
+                    spring.stiffness = M3MotionTokens.DEFAULT_EFFECTS_STIFFNESS
+                    spring.dampingRatio = M3MotionTokens.DEFAULT_EFFECTS_DAMPING
+                    start()
+                }
+                groupCollapseBtn.rotation = 180f
+                SpringAnimation(groupCollapseBtn, DynamicAnimation.ROTATION, 0f).apply {
+                    spring.stiffness = M3MotionTokens.FAST_SPATIAL_STIFFNESS
+                    spring.dampingRatio = M3MotionTokens.FAST_SPATIAL_DAMPING
+                    start()
+                }
+            }
+            val limit = minOf(groupInnerColumn.childCount, 5)
+            for (i in 0 until limit) {
+                val slot = groupInnerColumn.getChildAt(i)
+                slot.alpha = 0f
+                slot.translationY = (14f + i * 9f) * density
+                slot.scaleX = 0.96f
+                slot.scaleY = 0.96f
+                val stf = (300f - i * 26f).coerceAtLeast(200f)
+                SpringAnimation(slot, DynamicAnimation.TRANSLATION_Y, 0f).apply {
+                    spring.stiffness = stf; spring.dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING; start()
+                }
+                SpringAnimation(slot, DynamicAnimation.SCALE_X, 1f).apply {
+                    spring.stiffness = stf; spring.dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING; start()
+                }
+                SpringAnimation(slot, DynamicAnimation.SCALE_Y, 1f).apply {
+                    spring.stiffness = stf; spring.dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING; start()
+                }
+                SpringAnimation(slot, DynamicAnimation.ALPHA, 1f).apply {
+                    spring.stiffness = M3MotionTokens.DEFAULT_EFFECTS_STIFFNESS; spring.dampingRatio = M3MotionTokens.DEFAULT_EFFECTS_DAMPING; start()
+                }
+            }
+        }
+
+        private fun animateCardPress(targetScale: Float) {
+            cardPressSpring?.cancel()
+            cardPressHolder.value = scaleX * 100f
+            cardPressSpring = SpringAnimation(cardPressHolder).apply {
+                spring = SpringForce(targetScale * 100f).apply {
+                    stiffness = M3MotionTokens.FAST_SPATIAL_STIFFNESS
+                    dampingRatio = M3MotionTokens.FAST_SPATIAL_DAMPING
+                }
+                addUpdateListener { _, value, _ ->
+                    val s = value / 100f
+                    scaleX = s
+                    scaleY = s
+                }
+                start()
+            }
+        }
+
         init {
-            setWillNotDraw(false)
+            setWillNotDraw(true)
+            background = cardSurfaceDrawable
             clipToOutline = true
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) {
-                    outline.setRoundRect(0, 0, view.width, view.height, cornerPx)
+                    val h = if (animatedClipHeight > 0f) {
+                        animatedClipHeight.roundToInt().coerceIn(1, view.height.coerceAtLeast(1))
+                    } else view.height
+                    outline.setRoundRect(0, 0, view.width, h, cornerPx)
                 }
             }
+            groupHeaderBar.setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                toggleGroupExpand()
+            }
+            attachM3PressSquish(groupCollapseBtn, targetScale = 0.85f)
 
             groupHeaderBar.addView(
                 groupHeaderIcon,
@@ -1440,35 +2346,20 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             addView(outerColumn, LayoutParams(-1, -2))
         }
 
+        override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+            super.onLayout(changed, left, top, right, bottom)
+            if (clipSpring?.isRunning == true && animatedClipHeight > (bottom - top)) {
+                this.bottom = top + animatedClipHeight.roundToInt().coerceAtLeast(1)
+            }
+            cardSurfaceDrawable.setBounds(0, 0, right - left, (this.bottom - top).coerceAtLeast(1))
+        }
+
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val totalCap = (maxScrollHeightPx - (56f * density).roundToInt()).coerceAtLeast((260f * density).roundToInt())
             groupScrollMaxPx = (totalCap - (50f * density).roundToInt()).coerceAtLeast((200f * density).roundToInt())
             val capPx = if (boundExpanded) totalCap else (160f * density).roundToInt()
             val boundedH = MeasureSpec.makeMeasureSpec(capPx, MeasureSpec.AT_MOST)
             super.onMeasure(widthMeasureSpec, boundedH)
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            getLocationOnScreen(cardLoc)
-            NotificationKitRenderer.drawSingleCardSurface(
-                canvas = canvas,
-                width = width.toFloat(),
-                height = height.toFloat(),
-                cornerRadius = cornerPx,
-                config = clockConfig,
-                screenW = CaveArtXposedModule.screenW,
-                screenH = CaveArtXposedModule.screenH,
-                viewLocX = cardLoc[0].toFloat(),
-                viewLocY = cardLoc[1].toFloat(),
-                density = density,
-                wallpaperBitmap = cachedWallpaperThumb,
-                wallpaperZoom = CaveArtXposedModule.activeClock?.telemetryZoom ?: LockscreenLayoutSpec.DEFAULT_WALLPAPER_ZOOM,
-                fallbackColors = cachedWallpaperColors,
-                isNightMode = NotificationKitRenderer.isSystemNightMode(context),
-                alphaScale = alpha,
-                isPressed = isPressed
-            )
-            super.onDraw(canvas)
         }
 
         fun bind(group: LockNotifAppGroup, isExpanded: Boolean) {
@@ -1506,7 +2397,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             if (singleReusable) {
                 val slot = slotRecords[0]
                 if (slot.sbn === msg.sbn) {
-                    invalidate()
+                    invalidateSurface()
                     return
                 }
                 if (tryReapplySlot(slot, msg, isExpanded, hideExpandBtn = false)) {
@@ -1531,7 +2422,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             }
             contentStack.requestLayout()
             requestLayout()
-            invalidate()
+            invalidateSurface()
         }
 
         private fun bindMultiExpandedContainer(group: LockNotifAppGroup) {
@@ -1574,7 +2465,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
                 slotRecords.indices.all { i ->
                     slotRecords[i].key == items[i].key &&
                         slotRecords[i].expanded &&
-                        slotRecords[i].view.parent is SwipeableMessageSlotLayout
+                        slotRecords[i].wrapper?.parent === groupInnerColumn
                 }
 
             if (canReuseSlots) {
@@ -1618,7 +2509,8 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
                 }
 
                 val wrapper = SwipeableMessageSlotLayout(context, group.groupId, msg, group.primaryIntent)
-                wrapper.addView(innerView, FrameLayout.LayoutParams(-1, -2))
+                slotRecords.lastOrNull()?.wrapper = wrapper
+                wrapper.setContentView(innerView)
                 groupInnerColumn.addView(
                     wrapper,
                     LinearLayout.LayoutParams(-1, -2).apply {
@@ -1929,18 +2821,24 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
                     downY = ev.rawY
                     cardSwiping = false
                     crossedThreshold = false
+                    animateCardPress(0.978f)
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = ev.rawX - downX
                     val dy = ev.rawY - downY
-                    if (abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.15f) {
+                    if (abs(dy) > touchSlop * 0.7f && abs(dy) > abs(dx)) {
+                        animateCardPress(1f)
+                    }
+                    if (abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.35f) {
                         cardSwiping = true
+                        animateCardPress(1f)
                         downX = ev.rawX - translationX
                         parent?.requestDisallowInterceptTouchEvent(true)
                         return true
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    animateCardPress(1f)
                     cardVelocityTracker?.recycle()
                     cardVelocityTracker = null
                 }
@@ -1950,7 +2848,8 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
 
         override fun onTouchEvent(ev: MotionEvent): Boolean {
             if (boundExpanded && (boundGroup?.count ?: 0) > 1) {
-                return false
+                
+                return true
             }
             val g = boundGroup ?: return super.onTouchEvent(ev)
             if (cardVelocityTracker == null) cardVelocityTracker = VelocityTracker.obtain()
@@ -1963,34 +2862,46 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
                     downY = ev.rawY
                     cardSwiping = false
                     crossedThreshold = false
+                    animateCardPress(0.978f)
                     return true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = ev.rawX - downX
                     val dy = ev.rawY - downY
-                    if (!cardSwiping && abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.15f) {
+                    if (!cardSwiping && abs(dy) > touchSlop * 0.7f && abs(dy) > abs(dx)) {
+                        animateCardPress(1f)
+                    }
+                    if (!cardSwiping && abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.35f) {
                         cardSwiping = true
+                        animateCardPress(1f)
+                        downX = ev.rawX - translationX
                         parent?.requestDisallowInterceptTouchEvent(true)
                     }
                     if (cardSwiping) {
+                        val moveX = ev.rawX - downX
                         if (g.isClearable) {
-                            translationX = dx
-                            alpha = (1f - abs(dx) / (width.coerceAtLeast(1) * 0.75f)).coerceIn(0.15f, 1f)
-                            val crossed = abs(dx) >= width * 0.28f
+                            translationX = moveX
+                            val frac = (abs(moveX) / (width.coerceAtLeast(1) * 0.75f)).coerceIn(0f, 1f)
+                            alpha = (1f - frac * 0.85f).coerceIn(0.15f, 1f)
+                            scaleX = 1f - 0.022f * frac
+                            scaleY = 1f - 0.022f * frac
+                            rotation = (moveX / width.coerceAtLeast(1)).coerceIn(-1f, 1f) * 1.1f
+                            val crossed = abs(moveX) >= width * 0.28f
                             if (crossed != crossedThreshold) {
                                 crossedThreshold = crossed
                                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                             }
                         } else {
-                            val maxR = 48f * density
-                            translationX = (dx * 0.22f).coerceIn(-maxR, maxR)
+                            translationX = M3NotifPhysicsMath.rubberBand(moveX, 48f * density)
                         }
+                        cardsColumn.invalidate()
                         invalidate()
                         return true
                     }
                 }
                 MotionEvent.ACTION_UP -> {
                     parent?.requestDisallowInterceptTouchEvent(false)
+                    animateCardPress(1f)
                     cardVelocityTracker?.computeCurrentVelocity(1000)
                     val vx = cardVelocityTracker?.xVelocity ?: 0f
                     cardVelocityTracker?.recycle()
@@ -2006,12 +2917,20 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
                             springCardX(translationX, endX, vx) {
                                 translationX = 0f
                                 alpha = 1f
+                                scaleX = 1f
+                                scaleY = 1f
+                                rotation = 0f
+                                cardsColumn.invalidate()
                                 CaveArtNotifSystemBridge.dismissGroup(context, g)
                             }
                         } else {
                             springCardX(translationX, 0f, vx) {
                                 translationX = 0f
                                 alpha = 1f
+                                scaleX = 1f
+                                scaleY = 1f
+                                rotation = 0f
+                                cardsColumn.invalidate()
                             }
                         }
                         return true
@@ -2035,6 +2954,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     parent?.requestDisallowInterceptTouchEvent(false)
+                    animateCardPress(1f)
                     cardVelocityTracker?.recycle()
                     cardVelocityTracker = null
                     if (cardSwiping) {
@@ -2042,6 +2962,10 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
                         springCardX(translationX, 0f, 0f) {
                             translationX = 0f
                             alpha = 1f
+                            scaleX = 1f
+                            scaleY = 1f
+                            rotation = 0f
+                            cardsColumn.invalidate()
                         }
                     }
                     return true
@@ -2056,21 +2980,27 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             cardSwipeSpring = SpringAnimation(holder).apply {
                 setStartVelocity(vx)
                 spring = SpringForce(to).apply {
-                    stiffness = if (to == 0f) 460f else 620f
-                    dampingRatio = if (to == 0f) 0.76f else 0.92f
+                    stiffness = M3MotionTokens.FAST_SPATIAL_STIFFNESS
+                    dampingRatio = if (to == 0f) M3MotionTokens.FAST_SPATIAL_DAMPING else 0.90f
                 }
                 addUpdateListener { _, value, _ ->
                     translationX = value
-                    alpha = if (to == 0f) {
-                        (1f - abs(value) / (width.coerceAtLeast(1) * 0.75f)).coerceIn(0.15f, 1f)
-                    } else {
-                        (1f - abs(value) / (width.coerceAtLeast(1) * 0.85f)).coerceIn(0f, 1f)
-                    }
+                    val frac = (abs(value) / (width.coerceAtLeast(1) * 0.75f)).coerceIn(0f, 1f)
+                    alpha = if (to == 0f) (1f - frac * 0.85f).coerceIn(0.15f, 1f) else (1f - frac).coerceIn(0f, 1f)
+                    scaleX = 1f - 0.022f * frac
+                    scaleY = 1f - 0.022f * frac
+                    rotation = (value / width.coerceAtLeast(1)).coerceIn(-1f, 1f) * 1.1f
+                    cardsColumn.invalidate()
                     invalidate()
                 }
                 addEndListener { _, _, _, _ -> onEnd() }
                 start()
             }
+        }
+
+        override fun onDetachedFromWindow() {
+            cancelLayoutAnimations()
+            super.onDetachedFromWindow()
         }
     }
 }
