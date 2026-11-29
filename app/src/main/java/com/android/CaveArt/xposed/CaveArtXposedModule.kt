@@ -115,8 +115,8 @@ class SpringFloat(
     var targetValue: Float = 0f,
     var stiffness: Float = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS,
     var dampingRatio: Float = M3MotionTokens.DEFAULT_SPATIAL_DAMPING,
-    private val settleThreshold: Float = 0.5f,
-    private val velocityThreshold: Float = 5f,
+    private val settleThreshold: Float = 0.001f,
+    private val velocityThreshold: Float = 0.01f,
     var onEnd: (() -> Unit)? = null,
     val onUpdate: (Float) -> Unit
 ) : Choreographer.FrameCallback {
@@ -126,7 +126,7 @@ class SpringFloat(
         private set
 
     fun animateTo(target: Float) {
-        if (abs(targetValue - target) < settleThreshold && isRunning) return
+        if (abs(targetValue - target) < settleThreshold && abs(value - target) < settleThreshold && !isRunning) return
         targetValue = target
         if (!isRunning) {
             isRunning = true
@@ -142,19 +142,22 @@ class SpringFloat(
             Choreographer.getInstance().postFrameCallback(this)
             return
         }
-        val dt = ((frameTimeNanos - lastTimeNanos) / 1_000_000_000f).coerceIn(0.001f, 0.032f)
+        val frameDt = ((frameTimeNanos - lastTimeNanos) / 1_000_000_000f).coerceIn(0.001f, 0.032f)
         lastTimeNanos = frameTimeNanos
 
-        val displacement = value - targetValue
+        val steps = kotlin.math.ceil((frameDt / 0.002f).toDouble()).toInt().coerceIn(1, 16)
+        val dt = frameDt / steps.toFloat()
         val naturalFreq = sqrt(stiffness)
         val dampingCoeff = 2f * dampingRatio * naturalFreq
-        val acceleration = -stiffness * displacement - dampingCoeff * velocity
 
-        velocity += acceleration * dt
-        value += velocity * dt
+        for (i in 0 until steps) {
+            val displacement = value - targetValue
+            val acceleration = -stiffness * displacement - dampingCoeff * velocity
+            velocity += acceleration * dt
+            value += velocity * dt
+        }
 
-        onUpdate(value)
-
+        val displacement = value - targetValue
         if (abs(displacement) < settleThreshold && abs(velocity) < velocityThreshold) {
             value = targetValue
             velocity = 0f
@@ -162,6 +165,7 @@ class SpringFloat(
             onUpdate(value)
             onEnd?.invoke()
         } else {
+            onUpdate(value)
             Choreographer.getInstance().postFrameCallback(this)
         }
     }
@@ -169,6 +173,7 @@ class SpringFloat(
     fun stop() {
         isRunning = false
         velocity = 0f
+        Choreographer.getInstance().removeFrameCallback(this)
     }
 }
 
@@ -354,6 +359,28 @@ class CaveArtXposedModule : XposedModule() {
             return clockTop to dateBottom
         }
 
+        fun shouldCollapseClockForNotifications(
+            context: Context,
+            groups: List<LockNotifAppGroup>
+        ): Boolean {
+            val clock = activeClock ?: return false
+            val isAmbient = isDozing || (activeNotifsView?.dozeAmount ?: 0f) >= 0.30f
+            if (isEditModeActive || isAmbient || groups.isEmpty()) return false
+            val style = NotificationStyle.fromId(clock.clockConfig.notificationStyle)
+            if (style.collapsesClockWhenNotifsPresent) return true
+            if (style == NotificationStyle.ICONS_ONLY || style == NotificationStyle.FROSTED_PILL) {
+                return activeNotifsView?.requiresClockCollapseForOverlap() == true
+            }
+            return false
+        }
+
+        fun refreshClockCollapseState(context: Context) {
+            val clock = activeClock ?: return
+            val style = NotificationStyle.fromId(clock.clockConfig.notificationStyle)
+            if (style == NotificationStyle.STOCK) return
+            updateNotificationShift(context, shouldCollapseClockForNotifications(context, CaveArtNotifSystemBridge.activeGroups))
+        }
+
         fun onNotificationsChanged(context: Context, groups: List<LockNotifAppGroup>) {
             val applyUpdate = {
                 activeNotifsView?.let { v ->
@@ -364,13 +391,8 @@ class CaveArtXposedModule : XposedModule() {
                 val clock = activeClock
                 if (clock != null) {
                     val style = NotificationStyle.fromId(clock.clockConfig.notificationStyle)
-                    val isAmbient = isDozing || (activeNotifsView?.dozeAmount ?: 0f) >= 0.30f
-                    val shouldCollapse = !isEditModeActive &&
-                        !isAmbient &&
-                        groups.isNotEmpty() &&
-                        style.collapsesClockWhenNotifsPresent
                     if (style != NotificationStyle.STOCK) {
-                        updateNotificationShift(context, shouldCollapse)
+                        updateNotificationShift(context, shouldCollapseClockForNotifications(context, groups))
                     }
                     activeRootLayout?.let { root ->
                         SystemUIHider.syncKeyguardNotificationVisibility(root, shouldHideStockNotifs())
@@ -1175,10 +1197,9 @@ class CaveArtXposedModule : XposedModule() {
                                 activeNotifsView?.updateAmbientState(dozing, nextAmt)
                                 activeClock?.let { clk ->
                                     val st = NotificationStyle.fromId(clk.clockConfig.notificationStyle)
-                                    val isAmb = dozing || nextAmt >= 0.30f
-                                    val shouldCollapse = !isEditModeActive && !isAmb &&
-                                        CaveArtNotifSystemBridge.activeGroups.isNotEmpty() && st.collapsesClockWhenNotifsPresent
-                                    if (st != NotificationStyle.STOCK) updateNotificationShift(clk.context, shouldCollapse)
+                                    if (st != NotificationStyle.STOCK) {
+                                        updateNotificationShift(clk.context, shouldCollapseClockForNotifications(clk.context, CaveArtNotifSystemBridge.activeGroups))
+                                    }
                                 }
                             }
                         }
@@ -1198,10 +1219,9 @@ class CaveArtXposedModule : XposedModule() {
                                 activeNotifsView?.updateAmbientState(isDozing, clamped)
                                 activeClock?.let { clk ->
                                     val st = NotificationStyle.fromId(clk.clockConfig.notificationStyle)
-                                    val isAmb = isDozing || clamped >= 0.30f
-                                    val shouldCollapse = !isEditModeActive && !isAmb &&
-                                        CaveArtNotifSystemBridge.activeGroups.isNotEmpty() && st.collapsesClockWhenNotifsPresent
-                                    if (st != NotificationStyle.STOCK) updateNotificationShift(clk.context, shouldCollapse)
+                                    if (st != NotificationStyle.STOCK) {
+                                        updateNotificationShift(clk.context, shouldCollapseClockForNotifications(clk.context, CaveArtNotifSystemBridge.activeGroups))
+                                    }
                                 }
                             }
                         }
@@ -1678,7 +1698,7 @@ class CaveArtXposedModule : XposedModule() {
 
                             val isAmbient = isDozing || (activeNotifsView?.dozeAmount ?: 0f) >= 0.30f
                             val hasNotifications = !isEditModeActive && !isAmbient && if (bridgeConnected) {
-                                (CaveArtNotifSystemBridge.activeGroups.isNotEmpty() && notifStyle.collapsesClockWhenNotifsPresent) || mediaVisible
+                                shouldCollapseClockForNotifications(context, CaveArtNotifSystemBridge.activeGroups) || mediaVisible
                             } else {
                                 (largeVis == 8 || largeVis == 4) && notifStyle.collapsesClockWhenNotifsPresent
                             }
@@ -1857,12 +1877,7 @@ class CaveArtXposedModule : XposedModule() {
         date.requestLayout()
         date.invalidate()
 
-        val notifStyle = NotificationStyle.fromId(cfg.notificationStyle)
-        val isAmbient = isDozing || (activeNotifsView?.dozeAmount ?: 0f) >= 0.30f
-        val shouldShift = !isEditModeActive &&
-            !isAmbient &&
-            CaveArtNotifSystemBridge.activeGroups.isNotEmpty() &&
-            notifStyle.collapsesClockWhenNotifsPresent
+        val shouldShift = shouldCollapseClockForNotifications(context, CaveArtNotifSystemBridge.activeGroups)
         updateNotificationShift(context, shouldShift)
 
         activeNotifsView?.updateConfig(cfg)
@@ -1877,8 +1892,8 @@ class IndependentDateView(context: Context) : View(context) {
     private val notifSpring = SpringFloat(
         value = 0f,
         targetValue = 0f,
-        stiffness = 280f,
-        dampingRatio = 0.82f,
+        stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS,
+        dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING,
         settleThreshold = 0.001f,
         velocityThreshold = 0.01f
     ) { current ->
@@ -2296,8 +2311,8 @@ class VectorTextClock(context: Context) : TextClock(context) {
     private val notificationSpring = SpringFloat(
         value = 0f,
         targetValue = 0f,
-        stiffness = 280f,
-        dampingRatio = 0.82f,
+        stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS,
+        dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING,
         settleThreshold = 0.001f,
         velocityThreshold = 0.01f,
         onEnd = { syncFrameLoop() }
@@ -2633,8 +2648,19 @@ class VectorTextClock(context: Context) : TextClock(context) {
         val renderRes = ClockEngine.renderForSystemUI(canvas, style, frame, clockConfig)
         lastRenderedBounds.set(renderRes.boundsOnScreen)
         if (notificationProgress <= 0.001f && !lastRenderedBounds.isEmpty) {
+            val changed = abs(lastIdleBottomPx - lastRenderedBounds.bottom) > 2f ||
+                abs(lastIdleTopPx - lastRenderedBounds.top) > 2f
             lastIdleTopPx = lastRenderedBounds.top
             lastIdleBottomPx = lastRenderedBounds.bottom
+            if (changed) {
+                CaveArtXposedModule.activeNotifsView?.let { nv ->
+                    nv.post {
+                        CaveArtXposedModule.refreshClockCollapseState(context)
+                        nv.updateCardsContainerPositionOnly()
+                        nv.invalidate()
+                    }
+                }
+            }
         }
 
         canvas.restore()

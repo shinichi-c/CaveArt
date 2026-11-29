@@ -178,6 +178,7 @@ class LockscreenEditorOverlay(context: Context) : FrameLayout(context) {
             isClockFocused = { activeLayerScope == EditorLayerScope.CLOCK }
             onConfigChanged = { next -> editConfig = next; onConfigMutated() }
             onTapClockFocus = { focusScope(EditorLayerScope.CLOCK) }
+            onPeekChanged = { syncNotifPreviewUI() }
         }
         previewCardFrame.addView(previewCanvasView, LayoutParams(-1, -1))
 
@@ -368,7 +369,54 @@ class LockscreenEditorOverlay(context: Context) : FrameLayout(context) {
             setStroke(dp(1f), Color.argb(if (showNotifPreview) 140 else 60, 255, 255, 255))
         }
 
-        val target = if (showNotifPreview && st.collapsesClockWhenNotifsPresent) 100f else 0f
+        val needsCollapse = if (!showNotifPreview) {
+            false
+        } else if (st.collapsesClockWhenNotifsPresent) {
+            true
+        } else if (st == NotificationStyle.HIDDEN) {
+            false
+        } else {
+            val previewGroups = CaveArtNotifSystemBridge.activeGroups.ifEmpty { NotificationKitSampleProvider.getSamples() }
+            val sw = CaveArtXposedModule.screenW
+            val sh = CaveArtXposedModule.screenH
+            val style = ClockEngine.getStyle(editConfig.styleId)
+            val now = System.currentTimeMillis()
+            val is24 = android.text.format.DateFormat.is24HourFormat(context)
+            val timeStr = java.text.SimpleDateFormat(if (is24) "HH:mm" else "hh:mm", java.util.Locale.getDefault()).format(java.util.Date(now))
+            val dateStr = ClockTypefaceResolver.formatDate(now, editConfig.dateFormat)
+            val tf = ClockTypefaceResolver.resolve(context, editConfig.font)
+            val clockM = style.measure(ClockMeasureContext(context, sw, sh, density, tf, timeStr, dateStr), editConfig)
+            val clockTop = editConfig.clockY * density
+            val clockBottom = clockTop + clockM.contentHeightPx
+            val isExt = style.datePolicy(editConfig) == ClockDatePolicy.EXTERNAL_STANDARD && editConfig.atGlanceEnabled
+            val dateTop = if (isExt) editConfig.dateY * density else -1f
+            val dateBottom = if (isExt) {
+                val snap = AtAGlanceDataCollector.collect(context, editConfig, now)
+                dateTop + AtAGlanceRenderer.measure(editConfig, snap, density, LockscreenSceneRenderer.computeDateSizeSp(editConfig), sw).heightPx
+            } else -1f
+            val maxBottom = LockscreenSceneRenderer.computeNotificationsMaxBottomPx(
+                sh, density, CaveArtXposedModule.cachedUdfpsY, CaveArtXposedModule.cachedUdfpsRadius
+            )
+            val stripH = NotificationKitRenderer.measureTotalHeightPx(previewGroups, editConfig, density, screenW = sw)
+            val peekH = previewCanvasView.currentPeekGroupId()?.let { gid ->
+                previewGroups.firstOrNull { it.groupId == gid }?.let { grp ->
+                    NotificationKitRenderer.measurePeekCardHeightPx(
+                        grp, minOf(sw - 32f * density, 344f * density), editConfig, density
+                    ) + 10f * density
+                }
+            } ?: 0f
+            !LockscreenSceneRenderer.resolveNonOverlappingNotifTopPx(
+                notifHeightPx = stripH + peekH,
+                maxBottomPx = maxBottom,
+                density = density,
+                clockTopPx = clockTop,
+                clockBottomPx = clockBottom,
+                dateTopPx = dateTop,
+                dateBottomPx = dateBottom,
+                isCollapsingStyle = false
+            ).fitsWithoutOverlap
+        }
+        val target = if (needsCollapse) 100f else 0f
         notifPreviewSpring?.cancel()
         notifPreviewHolder.value = notifPreviewProgress * 100f
         notifPreviewSpring = SpringAnimation(notifPreviewHolder).apply {

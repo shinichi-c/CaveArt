@@ -47,6 +47,7 @@ object LockscreenConfigStore {
             put("notificationShowAvatars", config.notificationShowAvatars)
             put("notificationShowActions", config.notificationShowActions)
             put("notificationIncludeSilent", config.notificationIncludeSilent)
+            put("notificationColoredIcons", config.notificationColoredIcons)
         }
 
         val floatsObj = JSONObject()
@@ -135,7 +136,8 @@ object LockscreenConfigStore {
                 notificationIconsBackdrop = root.optBoolean("notificationIconsBackdrop", true),
                 notificationShowAvatars = root.optBoolean("notificationShowAvatars", true),
                 notificationShowActions = root.optBoolean("notificationShowActions", true),
-                notificationIncludeSilent = root.optBoolean("notificationIncludeSilent", true)
+                notificationIncludeSilent = root.optBoolean("notificationIncludeSilent", true),
+                notificationColoredIcons = root.optBoolean("notificationColoredIcons", false)
             )
         } catch (_: Exception) {
             null

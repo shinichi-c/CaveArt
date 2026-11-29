@@ -58,17 +58,20 @@ class EditorialSplitClockStyle : BaseClockStyle() {
         val digitPx = 124f * ctx.density * styleScale * shrink
         val overlap = config.getFloat(id, "overlap", -0.14f)
         val rowStep = digitPx * (0.86f + overlap)
-        val datePillH = 32f * ctx.density * shrink
+        val datePillTotalH = 46f * ctx.density * shrink
 
         val w = digitPx * 2.3f
-        val h = digitPx * 0.85f + rowStep + datePillH + (24f * ctx.density)
+        val h = digitPx * 0.85f + rowStep + datePillTotalH
+
+        val collapsedDigitPx = 124f * ctx.density * styleScale * 0.68f
+        val collapsedH = collapsedDigitPx * (0.85f + (0.86f + overlap)) + (46f * ctx.density * 0.68f)
 
         return ClockMeasureResult(
             contentWidthPx = w,
             contentHeightPx = h,
             topPadPx = 24f * ctx.density,
             bottomPadPx = 32f * ctx.density,
-            notificationCollapsedHeightPx = 84f * ctx.density * 1.6f
+            notificationCollapsedHeightPx = max(84f * ctx.density * 1.4f, collapsedH)
         )
     }
 

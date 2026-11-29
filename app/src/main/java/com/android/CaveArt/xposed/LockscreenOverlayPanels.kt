@@ -774,6 +774,12 @@ internal object LockscreenOverlayPanels {
         if (currentNotifStyle != NotificationStyle.STOCK && currentNotifStyle != NotificationStyle.HIDDEN) {
             addChipBar(6f) { row ->
                 row.addView(
+                    makeFilterChip(context, "Colored Icons", notifConfig.notificationColoredIcons, theme) {
+                        onUpdateNotifConfig(notifConfig.copy(notificationColoredIcons = !notifConfig.notificationColoredIcons))
+                    },
+                    LinearLayout.LayoutParams(-2, dp(d, 32f)).apply { marginEnd = dp(d, 6f) }
+                )
+                row.addView(
                     makeFilterChip(context, "Silent & Downloads", notifConfig.notificationIncludeSilent, theme) {
                         onUpdateNotifConfig(notifConfig.copy(notificationIncludeSilent = !notifConfig.notificationIncludeSilent))
                     },

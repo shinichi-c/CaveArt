@@ -43,8 +43,11 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
 
     private var peekGroupId: String? = null
     private var peekProgress: Float = 0f
+    private var peekAlphaScale: Float = 0f
     private val peekHolder = FloatValueHolder(0f)
+    private val peekAlphaHolder = FloatValueHolder(0f)
     private var peekSpring: SpringAnimation? = null
+    private var peekAlphaSpring: SpringAnimation? = null
     private var peekSwipeOffsetPx: Float = 0f
     private var swipingPeek: Boolean = false
 
@@ -173,6 +176,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             overscrollSpring?.cancel()
             overscrollHolder.value = overscrollRaw
             overscrollSpring = SpringAnimation(overscrollHolder).apply {
+                minimumVisibleChange = 0.5f
                 spring = SpringForce(0f).apply {
                     stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
                     dampingRatio = 0.76f
@@ -193,6 +197,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             overscrollSpring?.cancel()
             overscrollHolder.value = 0f
             overscrollSpring = SpringAnimation(overscrollHolder).apply {
+                minimumVisibleChange = 0.5f
                 setStartVelocity(impulseVelocity)
                 spring = SpringForce(0f).apply {
                     stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
@@ -391,6 +396,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
                     anim?.cancel()
                     holder.value = v.scaleX * 100f
                     anim = SpringAnimation(holder).apply {
+                        minimumVisibleChange = 0.2f
                         spring = SpringForce(toScale * 100f).apply {
                             stiffness = M3MotionTokens.FAST_SPATIAL_STIFFNESS
                             dampingRatio = M3MotionTokens.FAST_SPATIAL_DAMPING
@@ -473,13 +479,6 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
     }
 
     private val cardViewPool = LinkedHashMap<String, CaveArtRemoteCardView>()
-    private val remoteInteractionHandler by lazy {
-        CaveArtNotifSystemBridge.createRemoteViewsInteractionHandler(context) {
-            activeInteractionSbn
-        }
-    }
-    @Volatile
-    private var activeInteractionSbn: StatusBarNotification? = null
 
     private val notifListener: (List<LockNotifAppGroup>) -> Unit = { updated ->
         val incomingIds = updated.map { it.groupId }.toSet()
@@ -587,6 +586,39 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
 
     fun dismissPeekIfOpen() {
         if (peekGroupId != null) animatePeek(null)
+    }
+
+    fun requiresClockCollapseForOverlap(): Boolean {
+        val style = NotificationStyle.fromId(clockConfig.notificationStyle)
+        if (groups.isEmpty() || style == NotificationStyle.STOCK || style == NotificationStyle.HIDDEN) return false
+        if (style.collapsesClockWhenNotifsPresent) return true
+
+        val sw = CaveArtXposedModule.screenW
+        val sh = CaveArtXposedModule.screenH
+        val (fullClockTop, fullClockBottom, fullDateBottom) = CaveArtXposedModule.computeFullClockHeaderMetricsPx(context)
+        val fullDateTop = if (fullDateBottom > 0f) CaveArtXposedModule.effectiveDateTopMarginPx.toFloat() else -1f
+        val maxBottom = LockscreenSceneRenderer.computeNotificationsMaxBottomPx(
+            sh, density, CaveArtXposedModule.cachedUdfpsY, CaveArtXposedModule.cachedUdfpsRadius
+        )
+        val stripH = NotificationKitRenderer.measureTotalHeightPx(groups, clockConfig, density, screenW = sw)
+        val peekH = peekGroupId?.let { gid ->
+            groups.firstOrNull { it.groupId == gid }?.let { grp ->
+                NotificationKitRenderer.measurePeekCardHeightPx(
+                    grp, minOf(sw - 32f * density, 344f * density), clockConfig, density
+                ) + 10f * density
+            }
+        } ?: 0f
+
+        return !LockscreenSceneRenderer.resolveNonOverlappingNotifTopPx(
+            notifHeightPx = stripH + peekH,
+            maxBottomPx = maxBottom,
+            density = density,
+            clockTopPx = fullClockTop,
+            clockBottomPx = fullClockBottom,
+            dateTopPx = fullDateTop,
+            dateBottomPx = fullDateBottom,
+            isCollapsingStyle = false
+        ).fitsWithoutOverlap
     }
 
     fun updateCardsContainerPositionOnly() {
@@ -701,9 +733,10 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
         aodMorphSpring?.cancel()
         aodMorphHolder.value = aodMorphProgress * 100f
         aodMorphSpring = SpringAnimation(aodMorphHolder).apply {
+            minimumVisibleChange = 0.2f
             spring = SpringForce(target * 100f).apply {
-                stiffness = if (target >= 0.5f) 250f else 300f
-                dampingRatio = if (target >= 0.5f) 0.84f else 0.80f
+                stiffness = if (target >= 0.5f) M3MotionTokens.SLOW_SPATIAL_STIFFNESS else M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
+                dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING
             }
             addUpdateListener { _, value, _ ->
                 aodMorphProgress = (value / 100f).coerceIn(0f, 1.04f)
@@ -847,7 +880,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
         }
 
         val hasClearable = groups.any { it.isClearable }
-        val newStructureSig = "${expandedGroupId ?: ""}|${visibleGroups.joinToString(",") { "${it.groupId}:${it.count}" }}|${overflowGroups.size}|$hasClearable"
+        val newStructureSig = "${expandedGroupId ?: ""}|${visibleGroups.joinToString(",") { "${it.groupId}:${it.count}" }}|${overflowGroups.size}|$hasClearable|${clockConfig.notificationColoredIcons}"
         val structureChanged = newStructureSig != lastStructureSig
 
         val prevCardBounds = HashMap<String, Rect>()
@@ -935,10 +968,18 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
                 val shownOverflow = overflowGroups.take(4)
                 shownOverflow.forEachIndexed { i, ov ->
                     val iv = ImageView(context).apply {
-                        val bmp = ov.smallIcon ?: ov.appIcon
+                        val useColor = clockConfig.notificationColoredIcons
+                        val bmp = if (useColor) (ov.appIcon ?: ov.smallIcon) else (ov.smallIcon ?: ov.appIcon)
                         if (bmp != null && !bmp.isRecycled) {
                             setImageBitmap(bmp)
-                            if (ov.smallIcon != null) setColorFilter(primInk, PorterDuff.Mode.SRC_IN)
+                            if (!useColor && ov.smallIcon != null) {
+                                setColorFilter(primInk, PorterDuff.Mode.SRC_IN)
+                            } else if (useColor && ov.appIcon == null && ov.smallIcon != null) {
+                                val tint = if (ov.accentColor != 0 && ov.accentColor != Color.WHITE) ov.accentColor else primInk
+                                setColorFilter(tint, PorterDuff.Mode.SRC_IN)
+                            } else {
+                                clearColorFilter()
+                            }
                         }
                         scaleType = ImageView.ScaleType.FIT_CENTER
                         setOnClickListener {
@@ -1239,6 +1280,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
         expandSpring?.cancel()
         aodMorphSpring?.cancel()
         peekSpring?.cancel()
+        peekAlphaSpring?.cancel()
         collapseSpring?.cancel()
         pressSpring?.cancel()
         entrySpring?.cancel()
@@ -1358,17 +1400,23 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
 
         val (clockTopPx, dateBottomPx) = CaveArtXposedModule.computeCurrentHeaderBoundsPx(context)
         val dateTopPx = CaveArtXposedModule.computeCurrentDateTopPx(context)
-        val topY = LockscreenSceneRenderer.computeNotificationsTopPx(
-            anchorBottomPx = anchorBottom,
+        val topY = LockscreenSceneRenderer.resolveNonOverlappingNotifTopPx(
             notifHeightPx = notifH,
             maxBottomPx = maxBottom,
             density = density,
-            isCollapsingStyle = style.collapsesClockWhenNotifsPresent,
-            isIconsOnly = style == NotificationStyle.ICONS_ONLY,
             clockTopPx = clockTopPx,
+            clockBottomPx = anchorBottom,
+            dateTopPx = dateTopPx,
             dateBottomPx = dateBottomPx,
-            dateTopPx = dateTopPx
-        )
+            isCollapsingStyle = style.collapsesClockWhenNotifsPresent
+        ).topY
+
+        val activeDateView = CaveArtXposedModule.activeDate
+        val dateAvoidRect = if (activeDateView != null && activeDateView.visibility == View.VISIBLE && dateTopPx >= 0f && dateBottomPx > dateTopPx) {
+            val dw = activeDateView.lastMeasuredW.coerceAtLeast(activeDateView.width.toFloat())
+            val dcx = (sw / 2f) + activeDateView.translationX
+            RectF(dcx - dw / 2f, dateTopPx, dcx + dw / 2f, dateBottomPx)
+        } else null
 
         getLocationOnScreen(screenPos)
         canvas.save()
@@ -1404,13 +1452,21 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             newGroupIds = newGroupIds,
             entryProgress = entryProgress,
             isNightMode = NotificationKitRenderer.isSystemNightMode(context),
-            clockAvoidRect = CaveArtXposedModule.activeClock?.lastRenderedBounds
+            clockAvoidRect = CaveArtXposedModule.activeClock?.lastRenderedBounds,
+            peekAlphaScale = peekAlphaScale,
+            dateAvoidRect = dateAvoidRect
         )
 
-        val progressVisible = !isDozingState && dozeAmount < 0.98f &&
-            (style == NotificationStyle.ICONS_ONLY && peekGroupId != null)
-        if (progressVisible && groups.any { g -> g.items.any { it.hasProgress && it.progressIndeterminate } }) {
-            postInvalidateOnAnimation()
+        val peekVisible = !isDozingState && dozeAmount < 0.98f &&
+            (style == NotificationStyle.ICONS_ONLY || style == NotificationStyle.FROSTED_PILL) &&
+            peekGroupId != null
+        if (peekVisible) {
+            val peekGrp = groups.firstOrNull { it.groupId == peekGroupId }
+            if (peekGrp?.items?.any { it.hasProgress && it.progressIndeterminate } == true) {
+                postInvalidateOnAnimation()
+            } else if (peekGrp?.items?.any { it.usesChronometer } == true) {
+                postInvalidateDelayed(1000L)
+            }
         }
 
         canvas.restore()
@@ -1472,18 +1528,26 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
                     val tgt = downTarget
                     val group = tgt?.groupId?.let { gid -> groups.firstOrNull { it.groupId == gid } }
                     val canSwipePeek = tgt?.kind == NotificationHitKind.PEEK_CARD && group != null
-                    if (abs(dx) > touchSlop && abs(dx) > abs(dy) && canSwipePeek) {
+                    val canSwipeCompactPill = style == NotificationStyle.FROSTED_PILL &&
+                        peekGroupId == null &&
+                        tgt?.kind == NotificationHitKind.ICON_PEEK &&
+                        group != null
+                    if (abs(dx) > touchSlop && abs(dx) > abs(dy) && (canSwipePeek || canSwipeCompactPill)) {
                         isTrackingHorizontal = true
                         clearPress()
-                        swipingPeek = true
+                        swipingPeek = canSwipePeek
+                        if (!canSwipePeek) {
+                            swipingGroupId = group?.groupId
+                        }
                         parent?.requestDisallowInterceptTouchEvent(true)
                     }
                 }
 
                 if (isTrackingHorizontal) {
-                    val group = groups.firstOrNull { it.groupId == peekGroupId }
+                    val activeId = if (swipingPeek) peekGroupId else swipingGroupId
+                    val group = groups.firstOrNull { it.groupId == activeId }
                     if (group?.isClearable == true) {
-                        peekSwipeOffsetPx = dx
+                        if (swipingPeek) peekSwipeOffsetPx = dx else swipeOffsetPx = dx
                         val crossedNow = abs(dx) >= width * 0.28f
                         if (crossedNow != crossedDismissThreshold) {
                             crossedDismissThreshold = crossedNow
@@ -1491,7 +1555,8 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
                         }
                     } else {
                         val maxRubber = 54f * density
-                        peekSwipeOffsetPx = (dx * 0.22f).coerceIn(-maxRubber, maxRubber)
+                        val damped = M3NotifPhysicsMath.rubberBand(dx, maxRubber)
+                        if (swipingPeek) peekSwipeOffsetPx = damped else swipeOffsetPx = damped
                     }
                     invalidate()
                 }
@@ -1512,22 +1577,33 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
 
                 if (isTrackingHorizontal) {
                     isTrackingHorizontal = false
+                    val isPeekSwipe = swipingPeek
+                    val activeId = if (isPeekSwipe) peekGroupId else swipingGroupId
+                    val curOffset = if (isPeekSwipe) peekSwipeOffsetPx else swipeOffsetPx
                     val threshold = width * 0.28f
-                    val group = groups.firstOrNull { it.groupId == peekGroupId }
-                    val flingDismiss = abs(vx) > 1400f && ((vx > 0f && peekSwipeOffsetPx > 0f) || (vx < 0f && peekSwipeOffsetPx < 0f))
-                    if (group != null && group.isClearable && (abs(peekSwipeOffsetPx) > threshold || flingDismiss)) {
+                    val group = groups.firstOrNull { it.groupId == activeId }
+                    val flingDismiss = abs(vx) > 1400f && ((vx > 0f && curOffset > 0f) || (vx < 0f && curOffset < 0f))
+                    if (group != null && group.isClearable && (abs(curOffset) > threshold || flingDismiss)) {
                         performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                        val endX = if (peekSwipeOffsetPx >= 0f) width.toFloat() else -width.toFloat()
-                        springSwipe(peekSwipeOffsetPx, endX, vx, isPeek = true) {
+                        val endX = if (curOffset >= 0f) width.toFloat() else -width.toFloat()
+                        springSwipe(curOffset, endX, vx, isPeek = isPeekSwipe) {
                             swipingPeek = false
+                            swipingGroupId = null
+                            swipeOffsetPx = 0f
                             peekSwipeOffsetPx = 0f
-                            peekGroupId = null
-                            peekProgress = 0f
+                            if (isPeekSwipe) {
+                                peekGroupId = null
+                                peekProgress = 0f
+                                peekAlphaScale = 0f
+                            }
                             CaveArtNotifSystemBridge.dismissGroup(context, group)
+                            CaveArtXposedModule.refreshClockCollapseState(context)
                         }
                     } else {
-                        springSwipe(peekSwipeOffsetPx, 0f, vx, isPeek = true) {
+                        springSwipe(curOffset, 0f, vx, isPeek = isPeekSwipe) {
                             swipingPeek = false
+                            swipingGroupId = null
+                            swipeOffsetPx = 0f
                             peekSwipeOffsetPx = 0f
                         }
                     }
@@ -1545,8 +1621,12 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
                 clearPress()
                 if (isTrackingHorizontal) {
                     isTrackingHorizontal = false
-                    springSwipe(peekSwipeOffsetPx, 0f, 0f, isPeek = true) {
+                    val isPeekSwipe = swipingPeek
+                    val curOffset = if (isPeekSwipe) peekSwipeOffsetPx else swipeOffsetPx
+                    springSwipe(curOffset, 0f, 0f, isPeek = isPeekSwipe) {
                         swipingPeek = false
+                        swipingGroupId = null
+                        swipeOffsetPx = 0f
                         peekSwipeOffsetPx = 0f
                     }
                 }
@@ -1569,6 +1649,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
         pressSpring?.cancel()
         pressHolder.value = pressScale * 100f
         pressSpring = SpringAnimation(pressHolder).apply {
+            minimumVisibleChange = 0.2f
             spring = SpringForce(target * 100f).apply {
                 stiffness = M3MotionTokens.FAST_SPATIAL_STIFFNESS
                 dampingRatio = M3MotionTokens.FAST_SPATIAL_DAMPING
@@ -1586,6 +1667,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
         entryProgress = 0f
         entryHolder.value = 0f
         entrySpring = SpringAnimation(entryHolder).apply {
+            minimumVisibleChange = 0.2f
             spring = SpringForce(100f).apply {
                 stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
                 dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING
@@ -1675,13 +1757,16 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
 
     private fun animatePeek(targetGroupId: String?) {
         peekSpring?.cancel()
+        peekAlphaSpring?.cancel()
         if (targetGroupId == null) {
             if (peekGroupId == null) return
+            CaveArtXposedModule.refreshClockCollapseState(context)
             peekHolder.value = peekProgress * 100f
             peekSpring = SpringAnimation(peekHolder).apply {
+                minimumVisibleChange = 0.2f
                 spring = SpringForce(0f).apply {
                     stiffness = M3MotionTokens.FAST_SPATIAL_STIFFNESS
-                    dampingRatio = 0.88f
+                    dampingRatio = 0.86f
                 }
                 addUpdateListener { _, value, _ ->
                     peekProgress = (value / 100f).coerceIn(0f, 1f)
@@ -1690,7 +1775,22 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
                 addEndListener { _, _, _, _ ->
                     peekGroupId = null
                     peekProgress = 0f
+                    peekAlphaScale = 0f
                     peekSwipeOffsetPx = 0f
+                    CaveArtXposedModule.refreshClockCollapseState(context)
+                    invalidate()
+                }
+                start()
+            }
+            peekAlphaHolder.value = peekAlphaScale * 100f
+            peekAlphaSpring = SpringAnimation(peekAlphaHolder).apply {
+                minimumVisibleChange = 0.2f
+                spring = SpringForce(0f).apply {
+                    stiffness = M3MotionTokens.DEFAULT_EFFECTS_STIFFNESS
+                    dampingRatio = M3MotionTokens.DEFAULT_EFFECTS_DAMPING
+                }
+                addUpdateListener { _, value, _ ->
+                    peekAlphaScale = (value / 100f).coerceIn(0f, 1f)
                     invalidate()
                 }
                 start()
@@ -1698,14 +1798,29 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
         } else {
             peekGroupId = targetGroupId
             peekSwipeOffsetPx = 0f
-            peekHolder.value = 0f
+            CaveArtXposedModule.refreshClockCollapseState(context)
+            peekHolder.value = peekProgress * 100f
             peekSpring = SpringAnimation(peekHolder).apply {
+                minimumVisibleChange = 0.2f
                 spring = SpringForce(100f).apply {
                     stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
-                    dampingRatio = 0.76f
+                    dampingRatio = 0.78f
                 }
                 addUpdateListener { _, value, _ ->
                     peekProgress = (value / 100f).coerceIn(0f, 1.06f)
+                    invalidate()
+                }
+                start()
+            }
+            peekAlphaHolder.value = peekAlphaScale * 100f
+            peekAlphaSpring = SpringAnimation(peekAlphaHolder).apply {
+                minimumVisibleChange = 0.2f
+                spring = SpringForce(100f).apply {
+                    stiffness = M3MotionTokens.DEFAULT_EFFECTS_STIFFNESS
+                    dampingRatio = M3MotionTokens.DEFAULT_EFFECTS_DAMPING
+                }
+                addUpdateListener { _, value, _ ->
+                    peekAlphaScale = (value / 100f).coerceIn(0f, 1f)
                     invalidate()
                 }
                 start()
@@ -2127,7 +2242,9 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             var sbn: StatusBarNotification?,
             var actionSig: String,
             var view: View,
-            var wrapper: SwipeableMessageSlotLayout? = null
+            var wrapper: SwipeableMessageSlotLayout? = null,
+            val sbnRef: Array<StatusBarNotification?> = arrayOf(sbn),
+            var slotHandler: Any? = null
         )
 
         fun boundGroupId(): String? = boundGroup?.groupId
@@ -2196,9 +2313,10 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             }
             clipHolder.value = startH
             clipSpring = SpringAnimation(clipHolder).apply {
+                minimumVisibleChange = 0.5f
                 spring = SpringForce(toHeight).apply {
-                    stiffness = 285f
-                    dampingRatio = 0.82f
+                    stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
+                    dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING
                 }
                 addUpdateListener { _, value, _ ->
                     animatedClipHeight = value.coerceAtLeast(4f * density)
@@ -2278,6 +2396,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             cardPressSpring?.cancel()
             cardPressHolder.value = scaleX * 100f
             cardPressSpring = SpringAnimation(cardPressHolder).apply {
+                minimumVisibleChange = 0.2f
                 spring = SpringForce(targetScale * 100f).apply {
                     stiffness = M3MotionTokens.FAST_SPATIAL_STIFFNESS
                     dampingRatio = M3MotionTokens.FAST_SPATIAL_DAMPING
@@ -2568,9 +2687,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             return rv to pkgCtx
         }
 
-        private fun applyRemoteViews(rv: RemoteViews, pkgCtx: Context, sbn: StatusBarNotification): View? {
-            activeInteractionSbn = sbn
-            val handler = remoteInteractionHandler
+        private fun applyRemoteViews(rv: RemoteViews, pkgCtx: Context, handler: Any?): View? {
             if (handler != null) {
                 try {
                     val handlerCls = Class.forName("android.widget.RemoteViews\$InteractionHandler")
@@ -2606,8 +2723,8 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             val (rv, pkgCtx) = resolveRemoteViews(msg, isExpanded)
             if (rv == null || rv.layoutId != slot.layoutId || sbn.packageName != slot.pkgName) return false
 
-            activeInteractionSbn = sbn
-            val handler = remoteInteractionHandler
+            slot.sbnRef[0] = sbn
+            val handler = slot.slotHandler
             val ok = if (handler != null) {
                 try {
                     val handlerCls = Class.forName("android.widget.RemoteViews\$InteractionHandler")
@@ -2654,9 +2771,11 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             val sbn = msg.sbn ?: return null
             val (rv, pkgCtx) = resolveRemoteViews(msg, isExpanded)
             if (rv == null) return null
-            val inflated = applyRemoteViews(rv, pkgCtx, sbn) ?: return null
+            val sbnRef = arrayOf<StatusBarNotification?>(sbn)
+            val handler = CaveArtNotifSystemBridge.createRemoteViewsInteractionHandler(context) { sbnRef[0] }
+            val inflated = applyRemoteViews(rv, pkgCtx, handler) ?: return null
             postProcessInflatedView(inflated, sbn, isExpanded, hideExpandBtn)
-            return InflatedSlot(msg.key, rv.layoutId, sbn.packageName, isExpanded, sbn, actionSignature(msg), inflated)
+            return InflatedSlot(msg.key, rv.layoutId, sbn.packageName, isExpanded, sbn, actionSignature(msg), inflated, null, sbnRef, handler)
         }
 
         private fun sysId(name: String): Int = Resources.getSystem().getIdentifier(name, "id", "android")
@@ -2939,7 +3058,9 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
                         val dy = ev.rawY - downY
                         if (abs(dx) < touchSlop && abs(dy) < touchSlop) {
                             performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                            if (g.count > 1 && !boundExpanded) {
+                            val expandBtnId = sysId("expand_button")
+                            val hasVisibleExpand = expandBtnId != 0 && findViewById<View>(expandBtnId)?.visibility == View.VISIBLE
+                            if (!boundExpanded && (g.count > 1 || (g.canExpand && !hasVisibleExpand))) {
                                 toggleGroupExpand()
                             } else {
                                 CaveArtNotifSystemBridge.launchNotificationByKey(

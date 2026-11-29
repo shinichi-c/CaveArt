@@ -900,15 +900,25 @@ object CaveArtNotifSystemBridge {
             } else false
         }
 
-        dialog.window?.let { w ->
+        val candidateTypes = intArrayOf(
+            2009,
+            2017,
+            2008,
+            android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        )
+        var shown = false
+        for (wType in candidateTypes) {
             try {
-                w.setType(android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
-            } catch (_: Throwable) {
-                try { w.setType(2009) } catch (_: Throwable) {}
-            }
-            w.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+                dialog.window?.let { w ->
+                    w.setType(wType)
+                    w.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+                }
+                dialog.show()
+                shown = true
+                break
+            } catch (_: Throwable) {}
         }
-        dialog.show()
+        if (!shown) return
         input.post {
             input.requestFocus()
             val imm = themedCtx.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
@@ -1446,6 +1456,9 @@ object CaveArtNotifSystemBridge {
                     Notification.Action.SEMANTIC_ACTION_ARCHIVE -> "Archive"
                     Notification.Action.SEMANTIC_ACTION_MUTE -> "Mute"
                     Notification.Action.SEMANTIC_ACTION_UNMUTE -> "Unmute"
+                    8 -> "Thumbs up"
+                    9 -> "Thumbs down"
+                    10 -> "Call"
                     else -> ""
                 }
             } else ""

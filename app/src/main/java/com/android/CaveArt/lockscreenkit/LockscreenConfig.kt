@@ -131,7 +131,8 @@ data class LockscreenConfig(
     val notificationIconsBackdrop: Boolean = true,
     val notificationShowAvatars: Boolean = true,
     val notificationShowActions: Boolean = true,
-    val notificationIncludeSilent: Boolean = true
+    val notificationIncludeSilent: Boolean = true,
+    val notificationColoredIcons: Boolean = false
 ) {
     fun getFloat(styleId: String, key: String, default: Float): Float =
         styleFloats[styleId]?.get(key) ?: default

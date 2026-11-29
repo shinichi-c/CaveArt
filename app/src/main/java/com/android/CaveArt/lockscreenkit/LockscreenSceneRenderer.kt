@@ -115,7 +115,13 @@ data class LockscreenSceneParams(
     val previewCollapsingGroupId: String? = null,
     val previewExpandProgress: Float = 1f,
     val previewPeekGroupId: String? = null,
-    val previewPeekProgress: Float = 0f
+    val previewPeekProgress: Float = 0f,
+    val previewPeekAlpha: Float = 1f
+)
+
+data class NotifPlacementResult(
+    val topY: Float,
+    val fitsWithoutOverlap: Boolean
 )
 
 data class LockscreenSceneDrawResult(
@@ -208,6 +214,61 @@ object LockscreenSceneRenderer {
         }.coerceAtLeast(120f * density)
     }
 
+    fun resolveNonOverlappingNotifTopPx(
+        notifHeightPx: Float,
+        maxBottomPx: Float,
+        density: Float,
+        clockTopPx: Float,
+        clockBottomPx: Float,
+        dateTopPx: Float = -1f,
+        dateBottomPx: Float = -1f,
+        isCollapsingStyle: Boolean = true,
+        minTopPx: Float = LockscreenLayoutSpec.COMPACT_DATE_TOP_DP * density
+    ): NotifPlacementResult {
+        val margin = LockscreenLayoutSpec.NOTIF_PUSH_MARGIN_DP * density
+        val tightMargin = 10f * density
+        val anchorBottom = max(clockBottomPx, dateBottomPx)
+
+        if (isCollapsingStyle) {
+            val ideal = anchorBottom + margin
+            if (ideal + notifHeightPx <= maxBottomPx) return NotifPlacementResult(ideal, true)
+            val tight = anchorBottom + tightMargin
+            if (tight + notifHeightPx <= maxBottomPx) return NotifPlacementResult(tight, true)
+            val fallback = (maxBottomPx - notifHeightPx).coerceAtLeast(LockscreenLayoutSpec.NOTIF_CLOCK_TOP_DP * density)
+            return NotifPlacementResult(fallback, fallback >= anchorBottom + tightMargin)
+        }
+
+        val hasDate = dateTopPx >= 0f && dateBottomPx > dateTopPx
+        fun isClear(y: Float, pad: Float): Boolean {
+            if (y < minTopPx - 0.5f || y + notifHeightPx > maxBottomPx + 0.5f) return false
+            val clearClock = (y + notifHeightPx + pad <= clockTopPx) || (y >= clockBottomPx + pad)
+            if (!clearClock) return false
+            if (hasDate) {
+                val clearDate = (y + notifHeightPx + pad <= dateTopPx) || (y >= dateBottomPx + pad)
+                if (!clearDate) return false
+            }
+            return true
+        }
+
+        val candidates = buildList {
+            add(clockBottomPx + margin)
+            add(anchorBottom + margin)
+            add(clockBottomPx + tightMargin)
+            add(anchorBottom + tightMargin)
+            add(clockTopPx - margin - notifHeightPx)
+            add(clockTopPx - tightMargin - notifHeightPx)
+            if (hasDate) add(dateTopPx - tightMargin - notifHeightPx)
+            add(minTopPx)
+            add(maxBottomPx - notifHeightPx)
+        }
+
+        candidates.firstOrNull { isClear(it, tightMargin) }?.let { return NotifPlacementResult(it, true) }
+        candidates.firstOrNull { isClear(it, 4f * density) }?.let { return NotifPlacementResult(it, true) }
+
+        val fallback = (maxBottomPx - notifHeightPx).coerceAtLeast(LockscreenLayoutSpec.NOTIF_CLOCK_TOP_DP * density)
+        return NotifPlacementResult(fallback, false)
+    }
+
     fun computeNotificationsTopPx(
         anchorBottomPx: Float,
         notifHeightPx: Float,
@@ -219,32 +280,17 @@ object LockscreenSceneRenderer {
         dateBottomPx: Float = -1f,
         dateTopPx: Float = -1f
     ): Float {
-        val idealTop = anchorBottomPx + (LockscreenLayoutSpec.NOTIF_PUSH_MARGIN_DP * density)
-        if (idealTop + notifHeightPx <= maxBottomPx) {
-            return idealTop
-        }
-        if (!isCollapsingStyle) {
-            val tightTop = anchorBottomPx + (8f * density)
-            if (tightTop + notifHeightPx <= maxBottomPx) {
-                return tightTop
-            }
-            if (isIconsOnly && clockTopPx > 0f) {
-                val upperSlotTop = if (dateBottomPx > 0f) {
-                    dateBottomPx + (8f * density)
-                } else {
-                    LockscreenLayoutSpec.COMPACT_DATE_TOP_DP * density
-                }
-                if (upperSlotTop + notifHeightPx + (10f * density) <= clockTopPx) {
-                    return upperSlotTop
-                }
-                val minTop = LockscreenLayoutSpec.COMPACT_DATE_TOP_DP * density
-                val topObstacle = if (dateTopPx > 0f) min(dateTopPx, clockTopPx) else clockTopPx
-                if (minTop + notifHeightPx + (10f * density) <= topObstacle) {
-                    return (topObstacle - notifHeightPx - (12f * density)).coerceAtLeast(minTop)
-                }
-            }
-        }
-        return (maxBottomPx - notifHeightPx).coerceAtLeast(LockscreenLayoutSpec.NOTIF_CLOCK_TOP_DP * density)
+        val effClockTop = if (clockTopPx > 0f) clockTopPx else LockscreenLayoutSpec.NOTIF_CLOCK_TOP_DP * density
+        return resolveNonOverlappingNotifTopPx(
+            notifHeightPx = notifHeightPx,
+            maxBottomPx = maxBottomPx,
+            density = density,
+            clockTopPx = effClockTop,
+            clockBottomPx = anchorBottomPx,
+            dateTopPx = dateTopPx,
+            dateBottomPx = dateBottomPx,
+            isCollapsingStyle = isCollapsingStyle
+        ).topY
     }
 
     fun resolveDetachedOverlapTargetYDp(
@@ -542,6 +588,7 @@ object LockscreenSceneRenderer {
 
         var dateTopPx = -1f
         var dateBottomPx = 0f
+        var dateBoundsRect: RectF? = null
         if (params.showClock) {
             if (isExternalDate) {
                 val idleDateSp = computeDateSizeSp(cfg)
@@ -573,6 +620,12 @@ object LockscreenSceneRenderer {
                 )
                 dateTopPx = nativeDateY
                 dateBottomPx = nativeDateY + glanceDrawn.heightPx
+                dateBoundsRect = RectF(
+                    nativeDateX - glanceDrawn.widthPx / 2f,
+                    nativeDateY,
+                    nativeDateX + glanceDrawn.widthPx / 2f,
+                    dateBottomPx
+                )
             }
 
             if (timeStr.isNotEmpty()) {
@@ -598,7 +651,6 @@ object LockscreenSceneRenderer {
         var hitLayoutOut = NotificationHitLayout()
         val previewNotifs = params.previewNotifications
         if (!previewNotifs.isNullOrEmpty() && params.showClock) {
-            val anchorBottom = max(localBounds.bottom, dateBottomPx).coerceAtLeast(110f * params.density)
             val maxBottom = computeNotificationsMaxBottomPx(realH, params.density, params.udfpsY, params.udfpsRadius)
             val activeExpanded = params.previewExpandedGroupId ?: params.previewCollapsingGroupId
             val notifH = NotificationKitRenderer.measureTotalHeightPx(
@@ -609,17 +661,18 @@ object LockscreenSceneRenderer {
                 expandProgress = params.previewExpandProgress,
                 screenW = realW
             )
-            val notifTop = computeNotificationsTopPx(
-                anchorBottomPx = anchorBottom,
+            val effClockTop = if (!localBounds.isEmpty) localBounds.top else frameCtx.clockTopY
+            val effClockBottom = if (!localBounds.isEmpty) localBounds.bottom else max(effClockTop + 80f * params.density, dateBottomPx)
+            val notifTop = resolveNonOverlappingNotifTopPx(
                 notifHeightPx = notifH,
                 maxBottomPx = maxBottom,
                 density = params.density,
-                isCollapsingStyle = notifStyle.collapsesClockWhenNotifsPresent,
-                isIconsOnly = notifStyle == NotificationStyle.ICONS_ONLY,
-                clockTopPx = if (!localBounds.isEmpty) localBounds.top else frameCtx.clockTopY,
+                clockTopPx = effClockTop,
+                clockBottomPx = effClockBottom,
+                dateTopPx = if (isExternalDate) dateTopPx else -1f,
                 dateBottomPx = if (isExternalDate) dateBottomPx else -1f,
-                dateTopPx = if (isExternalDate) dateTopPx else -1f
-            )
+                isCollapsingStyle = notifStyle.collapsesClockWhenNotifsPresent
+            ).topY
             val effectiveBgOpacity = if (params.showBackground) params.bgOpacity else 0f
 
             hitLayoutOut = NotificationKitRenderer.draw(
@@ -642,7 +695,9 @@ object LockscreenSceneRenderer {
                 peekGroupId = params.previewPeekGroupId,
                 peekProgress = params.previewPeekProgress,
                 isNightMode = NotificationKitRenderer.isSystemNightMode(context),
-                clockAvoidRect = if (!localBounds.isEmpty) localBounds else null
+                clockAvoidRect = if (!localBounds.isEmpty) localBounds else null,
+                peekAlphaScale = params.previewPeekAlpha,
+                dateAvoidRect = dateBoundsRect
             )
             notifBounds.set(hitLayoutOut.totalBounds)
         }

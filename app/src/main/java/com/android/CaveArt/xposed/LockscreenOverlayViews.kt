@@ -306,6 +306,9 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
     var isClockFocused: () -> Boolean = { true }
     var onConfigChanged: (LockscreenConfig) -> Unit = {}
     var onTapClockFocus: () -> Unit = {}
+    var onPeekChanged: () -> Unit = {}
+
+    fun currentPeekGroupId(): String? = previewPeekGroupId
 
     private val clockBounds = RectF()
     private var lastSceneResult: LockscreenSceneDrawResult? = null
@@ -317,8 +320,11 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
     private var previewExpandSpring: SpringAnimation? = null
     private var previewPeekGroupId: String? = null
     private var previewPeekProgress: Float = 0f
+    private var previewPeekAlpha: Float = 0f
     private val previewPeekHolder = FloatValueHolder(0f)
+    private val previewPeekAlphaHolder = FloatValueHolder(0f)
     private var previewPeekSpring: SpringAnimation? = null
+    private var previewPeekAlphaSpring: SpringAnimation? = null
 
     private var isCardDragging = false
     private var dragMode = "CLOCK"
@@ -389,7 +395,8 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
                 previewCollapsingGroupId = previewCollapsingGroupId,
                 previewExpandProgress = previewExpandProgress,
                 previewPeekGroupId = previewPeekGroupId,
-                previewPeekProgress = previewPeekProgress
+                previewPeekProgress = previewPeekProgress,
+                previewPeekAlpha = previewPeekAlpha
             )
         } else rawParams
         lastSceneResult = LockscreenSceneRenderer.drawScene(context, canvas, width.toFloat(), params, clockBounds)
@@ -525,7 +532,11 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
         val style = NotificationStyle.fromId(cfg.notificationStyle)
         val samples = sceneProvider?.invoke()?.previewNotifications ?: return
 
-        if (style == NotificationStyle.ICONS_ONLY && hit.kind == NotificationHitKind.ICON_PEEK && hit.groupId != null) {
+        if (hit.kind == NotificationHitKind.ACTION_PILL) {
+            performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+        } else if ((style == NotificationStyle.ICONS_ONLY || style == NotificationStyle.FROSTED_PILL) &&
+            hit.kind == NotificationHitKind.ICON_PEEK && hit.groupId != null
+        ) {
             performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
             animatePreviewPeek(if (previewPeekGroupId == hit.groupId) null else hit.groupId)
         } else if (style == NotificationStyle.GROUPED_CARDS &&
@@ -583,12 +594,15 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
 
     private fun animatePreviewPeek(targetId: String?) {
         previewPeekSpring?.cancel()
+        previewPeekAlphaSpring?.cancel()
         if (targetId == null) {
+            onPeekChanged()
             previewPeekHolder.value = previewPeekProgress * 100f
             previewPeekSpring = SpringAnimation(previewPeekHolder).apply {
+                minimumVisibleChange = 0.2f
                 spring = SpringForce(0f).apply {
                     stiffness = M3MotionTokens.FAST_SPATIAL_STIFFNESS
-                    dampingRatio = 0.88f
+                    dampingRatio = 0.86f
                 }
                 addUpdateListener { _, value, _ ->
                     previewPeekProgress = (value / 100f).coerceIn(0f, 1f)
@@ -597,20 +611,50 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
                 addEndListener { _, _, _, _ ->
                     previewPeekGroupId = null
                     previewPeekProgress = 0f
+                    previewPeekAlpha = 0f
+                    onPeekChanged()
+                    invalidate()
+                }
+                start()
+            }
+            previewPeekAlphaHolder.value = previewPeekAlpha * 100f
+            previewPeekAlphaSpring = SpringAnimation(previewPeekAlphaHolder).apply {
+                minimumVisibleChange = 0.2f
+                spring = SpringForce(0f).apply {
+                    stiffness = M3MotionTokens.DEFAULT_EFFECTS_STIFFNESS
+                    dampingRatio = M3MotionTokens.DEFAULT_EFFECTS_DAMPING
+                }
+                addUpdateListener { _, value, _ ->
+                    previewPeekAlpha = (value / 100f).coerceIn(0f, 1f)
                     invalidate()
                 }
                 start()
             }
         } else {
             previewPeekGroupId = targetId
-            previewPeekHolder.value = 0f
+            onPeekChanged()
+            previewPeekHolder.value = previewPeekProgress * 100f
             previewPeekSpring = SpringAnimation(previewPeekHolder).apply {
+                minimumVisibleChange = 0.2f
                 spring = SpringForce(100f).apply {
-                    stiffness = M3MotionTokens.FAST_SPATIAL_STIFFNESS
-                    dampingRatio = M3MotionTokens.FAST_SPATIAL_DAMPING
+                    stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
+                    dampingRatio = 0.78f
                 }
                 addUpdateListener { _, value, _ ->
                     previewPeekProgress = (value / 100f).coerceIn(0f, 1.06f)
+                    invalidate()
+                }
+                start()
+            }
+            previewPeekAlphaHolder.value = previewPeekAlpha * 100f
+            previewPeekAlphaSpring = SpringAnimation(previewPeekAlphaHolder).apply {
+                minimumVisibleChange = 0.2f
+                spring = SpringForce(100f).apply {
+                    stiffness = M3MotionTokens.DEFAULT_EFFECTS_STIFFNESS
+                    dampingRatio = M3MotionTokens.DEFAULT_EFFECTS_DAMPING
+                }
+                addUpdateListener { _, value, _ ->
+                    previewPeekAlpha = (value / 100f).coerceIn(0f, 1f)
                     invalidate()
                 }
                 start()
@@ -621,6 +665,7 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
     override fun onDetachedFromWindow() {
         previewExpandSpring?.cancel()
         previewPeekSpring?.cancel()
+        previewPeekAlphaSpring?.cancel()
         super.onDetachedFromWindow()
     }
 }

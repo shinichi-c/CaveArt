@@ -264,7 +264,12 @@ class MonolithClockStyle : BaseClockStyle() {
         val posterW = max(wH, wM) + offsetSpread
         val horizW = wH + s.glyphPaint.measureText(":") + wM
         val totalW = posterW + (horizW - posterW) * p
-        val totalH = (plan.minTopY + plan.visualRowHeight)
+
+        val dateMode = config.getString(id, "date_mode", "inline_pill")
+        val inlineDateExtra = if (dateMode == "inline_pill" && p < 0.35f) {
+            (40f * ctx.density) * (1f - (p / 0.35f))
+        } else 0f
+        val totalH = (plan.minTopY + plan.visualRowHeight) + inlineDateExtra
 
         return ClockMeasureResult(
             contentWidthPx = totalW.coerceAtLeast(ctx.screenW * 0.35f),
@@ -272,7 +277,7 @@ class MonolithClockStyle : BaseClockStyle() {
             topPadPx = 22f * ctx.density,
             bottomPadPx = 32f * ctx.density,
             wantsFullScreenBounds = false,
-            notificationCollapsedHeightPx = 72f * ctx.density
+            notificationCollapsedHeightPx = max(72f * ctx.density, plan.visualRowHeight)
         )
     }
 

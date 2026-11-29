@@ -217,22 +217,41 @@ fun EditorNotificationsPanel(
                 visible = currentStyle != NotificationStyle.STOCK && currentStyle != NotificationStyle.HIDDEN
             ) {
                 StaggeredRow(4) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text("Silent & Downloads", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Text("Show Chrome/Play Store progress & silent alerts on lockscreen", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Switch(
-                            checked = state.lockscreenConfig.notificationIncludeSilent,
-                            onCheckedChange = { enabled ->
-                                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                                state.updateConfig { it.copy(notificationIncludeSilent = enabled) }
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text("Colored App Icons", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text("Use full-color app icons instead of monochrome white", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                        )
+                            Switch(
+                                checked = state.lockscreenConfig.notificationColoredIcons,
+                                onCheckedChange = { enabled ->
+                                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                    state.updateConfig { it.copy(notificationColoredIcons = enabled) }
+                                }
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text("Silent & Downloads", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text("Show Chrome/Play Store progress & silent alerts on lockscreen", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(
+                                checked = state.lockscreenConfig.notificationIncludeSilent,
+                                onCheckedChange = { enabled ->
+                                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                    state.updateConfig { it.copy(notificationIncludeSilent = enabled) }
+                                }
+                            )
+                        }
                     }
                 }
             }

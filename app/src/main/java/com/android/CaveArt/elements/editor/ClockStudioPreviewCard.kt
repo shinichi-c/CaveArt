@@ -92,15 +92,6 @@ fun ClockStudioPreviewCard(
     val latestTypeface by rememberUpdatedState(customTypeface)
 
     val notifStyle = NotificationStyle.fromId(state.lockscreenConfig.notificationStyle)
-    val targetNotifProgress = if (showNotificationPreview && notifStyle.collapsesClockWhenNotifsPresent) 1f else 0f
-    val animatedNotifProgress by animateFloatAsState(
-        targetValue = targetNotifProgress,
-        animationSpec = spring(
-            dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING,
-            stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
-        ),
-        label = "previewNotifCollapse"
-    )
     val previewNotifGroups = remember(showNotificationPreview) {
         if (showNotificationPreview) NotificationKitSampleProvider.getSamples() else null
     }
@@ -120,19 +111,94 @@ fun ClockStudioPreviewCard(
     val animatedPeekProgress by animateFloatAsState(
         targetValue = if (previewPeekGroupId != null) 1f else 0f,
         animationSpec = spring(
-            dampingRatio = M3MotionTokens.FAST_SPATIAL_DAMPING,
-            stiffness = M3MotionTokens.FAST_SPATIAL_STIFFNESS
+            dampingRatio = 0.78f,
+            stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
         ),
         label = "previewNotifPeek"
+    )
+    val animatedPeekAlpha by animateFloatAsState(
+        targetValue = if (previewPeekGroupId != null) 1f else 0f,
+        animationSpec = spring(
+            dampingRatio = M3MotionTokens.DEFAULT_EFFECTS_DAMPING,
+            stiffness = M3MotionTokens.DEFAULT_EFFECTS_STIFFNESS
+        ),
+        label = "previewNotifPeekAlpha"
+    )
+    val glanceSnapshot = remember(state.lockscreenConfig, dateText, timeString, atGlanceRefreshTick) {
+        AtAGlanceDataCollector.collect(context, state.lockscreenConfig)
+    }
+    val latestSnapshot by rememberUpdatedState(glanceSnapshot)
+    val previewMeasureContext = remember(realW, realH, densityVal, customTypeface, timeString, dateText) {
+        ClockMeasureContext(
+            context = context,
+            screenW = realW,
+            screenH = realH,
+            density = densityVal,
+            typeface = customTypeface,
+            timeString = timeString.ifEmpty { "00:00" },
+            dateString = dateText.ifEmpty { "Wednesday, 14 October" }
+        )
+    }
+    val needsPreviewCollapse = remember(
+        showNotificationPreview,
+        state.lockscreenConfig,
+        previewNotifGroups,
+        previewPeekGroupId,
+        glanceSnapshot,
+        timeString,
+        customTypeface
+    ) {
+        if (!showNotificationPreview || previewNotifGroups.isNullOrEmpty()) return@remember false
+        if (notifStyle.collapsesClockWhenNotifsPresent) return@remember true
+        if (notifStyle == NotificationStyle.HIDDEN) return@remember false
+
+        val cfg = state.lockscreenConfig
+        val clockM = activeStyle.measure(previewMeasureContext, cfg)
+        val clockTop = cfg.clockY * densityVal
+        val clockBottom = clockTop + clockM.contentHeightPx
+        val isExt = activeStyle.datePolicy(cfg) == ClockDatePolicy.EXTERNAL_STANDARD && cfg.atGlanceEnabled
+        val dateTop = if (isExt) cfg.dateY * densityVal else -1f
+        val dateBottom = if (isExt) {
+            dateTop + AtAGlanceRenderer.measure(cfg, glanceSnapshot, densityVal, state.dateSize.floatValue, realW).heightPx
+        } else -1f
+
+        val maxBottom = LockscreenSceneRenderer.computeNotificationsMaxBottomPx(
+            realH, densityVal, state.udfpsY.floatValue, state.udfpsRadius.floatValue
+        )
+        val stripH = NotificationKitRenderer.measureTotalHeightPx(previewNotifGroups, cfg, densityVal, screenW = realW)
+        val peekH = previewPeekGroupId?.let { gid ->
+            previewNotifGroups.firstOrNull { it.groupId == gid }?.let { grp ->
+                NotificationKitRenderer.measurePeekCardHeightPx(
+                    grp, minOf(realW - 32f * densityVal, 344f * densityVal), cfg, densityVal
+                ) + 10f * densityVal
+            }
+        } ?: 0f
+
+        !LockscreenSceneRenderer.resolveNonOverlappingNotifTopPx(
+            notifHeightPx = stripH + peekH,
+            maxBottomPx = maxBottom,
+            density = densityVal,
+            clockTopPx = clockTop,
+            clockBottomPx = clockBottom,
+            dateTopPx = dateTop,
+            dateBottomPx = dateBottom,
+            isCollapsingStyle = false
+        ).fitsWithoutOverlap
+    }
+    val targetNotifProgress = if (needsPreviewCollapse) 1f else 0f
+    val animatedNotifProgress by animateFloatAsState(
+        targetValue = targetNotifProgress,
+        animationSpec = spring(
+            dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING,
+            stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
+        ),
+        label = "previewNotifCollapse"
     )
     val latestNotifGroups by rememberUpdatedState(previewNotifGroups)
     val latestShowNotifPreview by rememberUpdatedState(showNotificationPreview)
     val latestFreezeDrag by rememberUpdatedState(targetNotifProgress > 0.5f)
 
-    val glanceSnapshot = remember(state.lockscreenConfig, dateText, timeString, atGlanceRefreshTick) {
-        AtAGlanceDataCollector.collect(context, state.lockscreenConfig)
-    }
-    val latestSnapshot by rememberUpdatedState(glanceSnapshot)
+
 
     val needsContinuous = activeStyle.needsContinuousFrames(state.lockscreenConfig, animatedNotifProgress)
     var animFrameMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -160,17 +226,7 @@ fun ClockStudioPreviewCard(
         } else null
     }
 
-    val measureContext = remember(realW, realH, densityVal, customTypeface, timeString, dateText) {
-        ClockMeasureContext(
-            context = context,
-            screenW = realW,
-            screenH = realH,
-            density = densityVal,
-            typeface = customTypeface,
-            timeString = timeString.ifEmpty { "00:00" },
-            dateString = dateText.ifEmpty { "Wednesday, 14 October" }
-        )
-    }
+    val measureContext = previewMeasureContext
 
     LaunchedEffect(
         state.lockscreenConfig.clockX,
@@ -402,7 +458,11 @@ fun ClockStudioPreviewCard(
                             val curStyle = NotificationStyle.fromId(state.lockscreenConfig.notificationStyle)
                             val hit = sharedNotifHitRef[0].targets.firstOrNull { it.bounds.contains(tapNativeX, tapNativeY) }
                             when {
-                                curStyle == NotificationStyle.ICONS_ONLY && hit?.kind == NotificationHitKind.ICON_PEEK && hit.groupId != null -> {
+                                hit?.kind == NotificationHitKind.ACTION_PILL -> {
+                                    view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                }
+                                (curStyle == NotificationStyle.ICONS_ONLY || curStyle == NotificationStyle.FROSTED_PILL) &&
+                                    hit?.kind == NotificationHitKind.ICON_PEEK && hit.groupId != null -> {
                                     previewPeekGroupId = if (previewPeekGroupId == hit.groupId) null else hit.groupId
                                 }
                                 curStyle == NotificationStyle.GROUPED_CARDS &&
@@ -531,7 +591,8 @@ fun ClockStudioPreviewCard(
                             previewCollapsingGroupId = previewCollapsingGroupId,
                             previewExpandProgress = animatedExpandProgress,
                             previewPeekGroupId = previewPeekGroupId,
-                            previewPeekProgress = animatedPeekProgress
+                            previewPeekProgress = animatedPeekProgress,
+                            previewPeekAlpha = animatedPeekAlpha
                         )
 
                         drawIntoCanvas { canvas ->
