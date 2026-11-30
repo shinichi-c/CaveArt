@@ -162,28 +162,20 @@ fun ClockStudioPreviewCard(
             dateTop + AtAGlanceRenderer.measure(cfg, glanceSnapshot, densityVal, state.dateSize.floatValue, realW).heightPx
         } else -1f
 
-        val maxBottom = LockscreenSceneRenderer.computeNotificationsMaxBottomPx(
-            realH, densityVal, state.udfpsY.floatValue, state.udfpsRadius.floatValue
-        )
-        val stripH = NotificationKitRenderer.measureTotalHeightPx(previewNotifGroups, cfg, densityVal, screenW = realW)
-        val peekH = previewPeekGroupId?.let { gid ->
-            previewNotifGroups.firstOrNull { it.groupId == gid }?.let { grp ->
-                NotificationKitRenderer.measurePeekCardHeightPx(
-                    grp, minOf(realW - 32f * densityVal, 344f * densityVal), cfg, densityVal
-                ) + 10f * densityVal
-            }
-        } ?: 0f
-
-        !LockscreenSceneRenderer.resolveNonOverlappingNotifTopPx(
-            notifHeightPx = stripH + peekH,
-            maxBottomPx = maxBottom,
+        LockscreenSceneRenderer.shouldCollapseClockForStyleAndBounds(
+            groups = previewNotifGroups,
+            config = cfg,
+            screenW = realW,
+            screenH = realH,
             density = densityVal,
             clockTopPx = clockTop,
             clockBottomPx = clockBottom,
             dateTopPx = dateTop,
             dateBottomPx = dateBottom,
-            isCollapsingStyle = false
-        ).fitsWithoutOverlap
+            udfpsY = state.udfpsY.floatValue,
+            udfpsRadius = state.udfpsRadius.floatValue,
+            peekGroupId = previewPeekGroupId
+        )
     }
     val targetNotifProgress = if (needsPreviewCollapse) 1f else 0f
     val animatedNotifProgress by animateFloatAsState(
@@ -253,7 +245,9 @@ fun ClockStudioPreviewCard(
             statusBarPadPx = statusBarPxInt,
             navBarPadPx = navBarPxInt,
             resolveDetachedOverlap = false,
-            snapshotOverride = glanceSnapshot
+            snapshotOverride = glanceSnapshot,
+            udfpsY = state.udfpsY.floatValue,
+            udfpsRadius = state.udfpsRadius.floatValue
         )
         if (abs(clamped.clockX - cfg.clockX) > 0.01f ||
             abs(clamped.dateX - cfg.dateX) > 0.01f ||
@@ -419,7 +413,9 @@ fun ClockStudioPreviewCard(
                                 statusBarPadPx = statusBarPxInt,
                                 navBarPadPx = navBarPxInt,
                                 resolveDetachedOverlap = false,
-                                snapshotOverride = latestSnapshot
+                                snapshotOverride = latestSnapshot,
+                                udfpsY = state.udfpsY.floatValue,
+                                udfpsRadius = state.udfpsRadius.floatValue
                             )
                             rawDateX = clamped.dateX
                             rawDateY = clamped.dateY
@@ -441,7 +437,9 @@ fun ClockStudioPreviewCard(
                                 statusBarPadPx = statusBarPxInt,
                                 navBarPadPx = navBarPxInt,
                                 resolveDetachedOverlap = false,
-                                snapshotOverride = latestSnapshot
+                                snapshotOverride = latestSnapshot,
+                                udfpsY = state.udfpsY.floatValue,
+                                udfpsRadius = state.udfpsRadius.floatValue
                             )
                             rawClockX = clamped.clockX
                             rawClockY = clamped.clockY

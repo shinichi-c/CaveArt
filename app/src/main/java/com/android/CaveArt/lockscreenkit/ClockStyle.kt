@@ -20,6 +20,19 @@ interface ClockStyle {
 
     fun datePolicy(config: LockscreenConfig): ClockDatePolicy = ClockDatePolicy.EXTERNAL_STANDARD
 
+    /**
+     * Mandatory layout & anti-overlap rules for this style.
+     * Every ClockStyle MUST implement this (no default), or compilation will fail.
+     * Set `bypassLayoutRules = true` only for intentional special-case bypasses.
+     */
+    fun layoutRules(config: LockscreenConfig): ClockLayoutRuleSpec
+
+    /**
+     * Mandatory zoom/size clamping rule for this style when bounds exceed safe edges.
+     * Every ClockStyle MUST implement this (no default), or compilation will fail.
+     */
+    fun applyScaleToFitBounds(config: LockscreenConfig, fitRatio: Float): LockscreenConfig
+
     fun needsContinuousFrames(config: LockscreenConfig, notificationProgress: Float): Boolean = false
 
     fun needsCollisionMap(config: LockscreenConfig): Boolean = false

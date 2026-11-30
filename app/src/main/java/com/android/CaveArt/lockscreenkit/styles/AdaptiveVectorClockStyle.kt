@@ -14,6 +14,22 @@ class AdaptiveVectorClockStyle : BaseClockStyle() {
 
     override val handlesGravityManually: Boolean = true
 
+    override fun layoutRules(config: LockscreenConfig): ClockLayoutRuleSpec = ClockLayoutRuleSpec(
+        respectFingerprintBottomEdge = true,
+        reserveNotificationBand = true,
+        clampZoomToSafeBounds = true,
+        minFreeNotifBandDp = LockscreenLayoutSpec.MIN_FREE_NOTIF_BAND_DP,
+        bypassLayoutRules = false
+    )
+
+    override fun applyScaleToFitBounds(config: LockscreenConfig, fitRatio: Float): LockscreenConfig {
+        val curH = config.getFloat(id, "hour_size", 100f)
+        val curM = config.getFloat(id, "min_size", 75f)
+        return config
+            .withFloat(id, "hour_size", (curH * fitRatio).coerceAtLeast(35f))
+            .withFloat(id, "min_size", (curM * fitRatio).coerceAtLeast(30f))
+    }
+
     override fun needsCollisionMap(config: LockscreenConfig): Boolean =
         config.getBool(id, "stretch", false)
 
@@ -154,7 +170,16 @@ class AdaptiveVectorClockStyle : BaseClockStyle() {
             collisionMap = frame.collisionMap,
             density = frame.density,
             strokeWidth = strokeW,
-            stretchProgress = 1f - frame.notificationProgress
+            stretchProgress = 1f - frame.notificationProgress,
+            maxStretchBottomPx = run {
+                val rules = layoutRules(config)
+                if (!rules.bypassLayoutRules && rules.respectFingerprintBottomEdge) {
+                    val notifBand = if (rules.reserveNotificationBand) rules.minFreeNotifBandDp * frame.density else 0f
+                    (frame.safeBottomPx - notifBand).coerceAtLeast(startY + hPx)
+                } else {
+                    frame.screenH
+                }
+            }
         )
 
         if (config.isGravityEnabled && frame.rawDepthMap != null && !frame.rawDepthMap.isRecycled) {

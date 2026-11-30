@@ -147,7 +147,8 @@ object AdaptiveClockHelper {
         collisionMap: FloatArray?,
         density: Float,
         strokeWidth: Float,
-        stretchProgress: Float = 1f
+        stretchProgress: Float = 1f,
+        maxStretchBottomPx: Float = screenH
     ): ClockPaths {
         val scratch = scratchpad.get() ?: ThreadScratchpad()
         val paths = scratch.clockPaths
@@ -183,7 +184,8 @@ object AdaptiveClockHelper {
 
             val padding = (14f * density) + ((strokeWidth * density) / 2f)
             val exactSurfaceY = minHitY - absoluteClockY - padding
-            val maxStretchLimit = startY + (defaultH * 2.8f)
+            val safeScreenFloor = (maxStretchBottomPx - absoluteClockY).coerceAtLeast(startY + defaultH)
+            val maxStretchLimit = minOf(startY + (defaultH * 2.8f), safeScreenFloor)
             val minCharHeight = startY + (defaultH * 0.4f)
 
             var finalY = exactSurfaceY

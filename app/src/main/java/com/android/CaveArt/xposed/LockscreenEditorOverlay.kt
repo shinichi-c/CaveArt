@@ -394,27 +394,20 @@ class LockscreenEditorOverlay(context: Context) : FrameLayout(context) {
                 val snap = AtAGlanceDataCollector.collect(context, editConfig, now)
                 dateTop + AtAGlanceRenderer.measure(editConfig, snap, density, LockscreenSceneRenderer.computeDateSizeSp(editConfig), sw).heightPx
             } else -1f
-            val maxBottom = LockscreenSceneRenderer.computeNotificationsMaxBottomPx(
-                sh, density, CaveArtXposedModule.cachedUdfpsY, CaveArtXposedModule.cachedUdfpsRadius
-            )
-            val stripH = NotificationKitRenderer.measureTotalHeightPx(previewGroups, editConfig, density, screenW = sw)
-            val peekH = previewCanvasView.currentPeekGroupId()?.let { gid ->
-                previewGroups.firstOrNull { it.groupId == gid }?.let { grp ->
-                    NotificationKitRenderer.measurePeekCardHeightPx(
-                        grp, minOf(sw - 32f * density, 344f * density), editConfig, density
-                    ) + 10f * density
-                }
-            } ?: 0f
-            !LockscreenSceneRenderer.resolveNonOverlappingNotifTopPx(
-                notifHeightPx = stripH + peekH,
-                maxBottomPx = maxBottom,
+            LockscreenSceneRenderer.shouldCollapseClockForStyleAndBounds(
+                groups = previewGroups,
+                config = editConfig,
+                screenW = sw,
+                screenH = sh,
                 density = density,
                 clockTopPx = clockTop,
                 clockBottomPx = clockBottom,
                 dateTopPx = dateTop,
                 dateBottomPx = dateBottom,
-                isCollapsingStyle = false
-            ).fitsWithoutOverlap
+                udfpsY = CaveArtXposedModule.cachedUdfpsY,
+                udfpsRadius = CaveArtXposedModule.cachedUdfpsRadius,
+                peekGroupId = previewCanvasView.currentPeekGroupId()
+            )
         }
         val target = if (needsCollapse) 100f else 0f
         notifPreviewSpring?.cancel()

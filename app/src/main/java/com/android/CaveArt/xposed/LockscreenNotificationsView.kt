@@ -589,36 +589,22 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
     }
 
     fun requiresClockCollapseForOverlap(): Boolean {
-        val style = NotificationStyle.fromId(clockConfig.notificationStyle)
-        if (groups.isEmpty() || style == NotificationStyle.STOCK || style == NotificationStyle.HIDDEN) return false
-        if (style.collapsesClockWhenNotifsPresent) return true
-
-        val sw = CaveArtXposedModule.screenW
-        val sh = CaveArtXposedModule.screenH
         val (fullClockTop, fullClockBottom, fullDateBottom) = CaveArtXposedModule.computeFullClockHeaderMetricsPx(context)
         val fullDateTop = if (fullDateBottom > 0f) CaveArtXposedModule.effectiveDateTopMarginPx.toFloat() else -1f
-        val maxBottom = LockscreenSceneRenderer.computeNotificationsMaxBottomPx(
-            sh, density, CaveArtXposedModule.cachedUdfpsY, CaveArtXposedModule.cachedUdfpsRadius
-        )
-        val stripH = NotificationKitRenderer.measureTotalHeightPx(groups, clockConfig, density, screenW = sw)
-        val peekH = peekGroupId?.let { gid ->
-            groups.firstOrNull { it.groupId == gid }?.let { grp ->
-                NotificationKitRenderer.measurePeekCardHeightPx(
-                    grp, minOf(sw - 32f * density, 344f * density), clockConfig, density
-                ) + 10f * density
-            }
-        } ?: 0f
-
-        return !LockscreenSceneRenderer.resolveNonOverlappingNotifTopPx(
-            notifHeightPx = stripH + peekH,
-            maxBottomPx = maxBottom,
+        return LockscreenSceneRenderer.shouldCollapseClockForStyleAndBounds(
+            groups = groups,
+            config = clockConfig,
+            screenW = CaveArtXposedModule.screenW,
+            screenH = CaveArtXposedModule.screenH,
             density = density,
             clockTopPx = fullClockTop,
             clockBottomPx = fullClockBottom,
             dateTopPx = fullDateTop,
             dateBottomPx = fullDateBottom,
-            isCollapsingStyle = false
-        ).fitsWithoutOverlap
+            udfpsY = CaveArtXposedModule.cachedUdfpsY,
+            udfpsRadius = CaveArtXposedModule.cachedUdfpsRadius,
+            peekGroupId = peekGroupId
+        )
     }
 
     fun updateCardsContainerPositionOnly() {
@@ -1398,17 +1384,30 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             screenW = sw
         )
 
+        val clockProgress = CaveArtXposedModule.activeClock?.notificationProgress ?: 0f
+        val isCollapsingNow = style.collapsesClockWhenNotifsPresent ||
+            CaveArtXposedModule.isShiftedForNotifications ||
+            clockProgress > 0.02f
+        val openPeekH = if (isCollapsingNow && peekGroupId != null && peekProgress > 0.05f) {
+            groups.firstOrNull { it.groupId == peekGroupId }?.let { grp ->
+                NotificationKitRenderer.measurePeekCardHeightPx(
+                    grp, minOf(sw - 32f * density, 344f * density), clockConfig, density
+                ) + 10f * density
+            } ?: 0f
+        } else 0f
+        val effectiveNotifH = notifH + openPeekH
+
         val (clockTopPx, dateBottomPx) = CaveArtXposedModule.computeCurrentHeaderBoundsPx(context)
         val dateTopPx = CaveArtXposedModule.computeCurrentDateTopPx(context)
         val topY = LockscreenSceneRenderer.resolveNonOverlappingNotifTopPx(
-            notifHeightPx = notifH,
+            notifHeightPx = effectiveNotifH,
             maxBottomPx = maxBottom,
             density = density,
             clockTopPx = clockTopPx,
             clockBottomPx = anchorBottom,
             dateTopPx = dateTopPx,
             dateBottomPx = dateBottomPx,
-            isCollapsingStyle = style.collapsesClockWhenNotifsPresent
+            isCollapsingStyle = isCollapsingNow
         ).topY
 
         val activeDateView = CaveArtXposedModule.activeDate
@@ -1453,7 +1452,11 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             entryProgress = entryProgress,
             isNightMode = NotificationKitRenderer.isSystemNightMode(context),
             clockAvoidRect = CaveArtXposedModule.activeClock?.lastRenderedBounds,
-            peekAlphaScale = peekAlphaScale,
+            peekAlphaScale = if (isCollapsingNow && !style.collapsesClockWhenNotifsPresent && clockProgress < 0.72f) {
+                peekAlphaScale * ((clockProgress - 0.25f) / 0.47f).coerceIn(0f, 1f)
+            } else {
+                peekAlphaScale
+            },
             dateAvoidRect = dateAvoidRect
         )
 

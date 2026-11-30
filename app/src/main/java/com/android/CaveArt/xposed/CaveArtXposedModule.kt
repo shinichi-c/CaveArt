@@ -834,8 +834,59 @@ class CaveArtXposedModule : XposedModule() {
                 clockHeightPx = clockH,
                 density = density
             )
-            effectiveTopMarginPx = effClockTop
-            effectiveDateTopMarginPx = effDateTop
+            val rules = style?.layoutRules(cfg)
+            val respectBottom = rules == null || (!rules.bypassLayoutRules && rules.respectFingerprintBottomEdge)
+            val safeBottomPx = if (respectBottom) {
+                LockscreenSceneRenderer.computeSafeBottomPx(
+                    screenH = screenH,
+                    density = density,
+                    navBarPadPx = 0,
+                    udfpsY = cachedUdfpsY,
+                    udfpsRadius = cachedUdfpsRadius
+                )
+            } else {
+                screenH
+            }
+            val maxClockTopPx = (safeBottomPx - clockH).toInt().coerceAtLeast((LockscreenLayoutSpec.MIN_SAFE_TOP_FALLBACK_DP * density).toInt())
+            effectiveTopMarginPx = if (respectBottom) effClockTop.coerceAtMost(maxClockTopPx) else effClockTop
+            effectiveDateTopMarginPx = if (isExt && cfg.dateAttached && clock != null) {
+                val gapPx = LockscreenSceneRenderer.computeAttachedDateGapDp(cfg) * density
+                (effectiveTopMarginPx - dateH - gapPx).toInt().coerceAtLeast((LockscreenLayoutSpec.MIN_SAFE_TOP_FALLBACK_DP * density).toInt())
+            } else {
+                effDateTop.coerceAtMost((safeBottomPx - dateH).toInt().coerceAtLeast((LockscreenLayoutSpec.MIN_SAFE_TOP_FALLBACK_DP * density).toInt()))
+            }
+        }
+
+        fun extractUdfpsFromAuthController(controller: Any?, ctx: Context?): Boolean {
+            if (controller == null || ctx == null) return false
+            try {
+                val boundsMethod = controller.javaClass.declaredMethods.firstOrNull { it.name == "getUdfpsBounds" }
+                val bounds = boundsMethod?.invoke(controller) as? Rect
+                if (bounds != null && bounds.width() > 0) {
+                    sendUdfpsCoordinates(ctx, bounds.exactCenterX(), bounds.exactCenterY(), bounds.width() / 2f)
+                    return true
+                }
+                val locMethod = controller.javaClass.declaredMethods.firstOrNull { it.name == "getUdfpsLocation" }
+                val loc = locMethod?.invoke(controller)
+                val radiusMethod = controller.javaClass.declaredMethods.firstOrNull { it.name == "getUdfpsRadius" }
+                val rad = (radiusMethod?.invoke(controller) as? Float)?.takeIf { it > 0f }
+                    ?: (42f * ctx.resources.displayMetrics.density)
+                if (loc is PointF && loc.y > 0f) {
+                    sendUdfpsCoordinates(ctx, loc.x, loc.y, rad)
+                    return true
+                } else if (loc is Point && loc.y > 0) {
+                    sendUdfpsCoordinates(ctx, loc.x.toFloat(), loc.y.toFloat(), rad)
+                    return true
+                }
+            } catch (_: Throwable) {}
+            return false
+        }
+
+        fun detectAndPublishUdfpsFromSystem(ctx: Context) {
+            if (cachedUdfpsRadius > 0f && cachedUdfpsY > 0f) return
+            com.android.CaveArt.RootUtils.detectUdfpsFromFingerprintManager(ctx)?.let { (x, y, r) ->
+                sendUdfpsCoordinates(ctx, x, y, r)
+            }
         }
 
         fun sendUdfpsCoordinates(ctx: Context, centerX: Float, centerY: Float, radius: Float) {
@@ -1331,33 +1382,30 @@ class CaveArtXposedModule : XposedModule() {
 
             try {
                 val authControllerClass = classLoader.loadClass("com.android.systemui.biometrics.AuthController")
+                authControllerClass.declaredConstructors.forEach { ctor ->
+                    hook(ctor).intercept { chain ->
+                        val result = chain.proceed()
+                        val ctx = (chain.args.firstOrNull() as? Context) ?: activeClock?.context ?: activeRootLayout?.context
+                        if (!extractUdfpsFromAuthController(chain.thisObject, ctx) && ctx != null) {
+                            detectAndPublishUdfpsFromSystem(ctx)
+                        }
+                        result
+                    }
+                }
                 val targetMethods = authControllerClass.declaredMethods.filter {
-                    it.name in listOf("onAodInterrupt", "setUdfpsLocation", "onUdfpsLocationChanged", "doAuthenticate", "updateSensorLocations")
+                    it.name in listOf(
+                        "onAodInterrupt", "setUdfpsLocation", "onUdfpsLocationChanged",
+                        "doAuthenticate", "updateSensorLocations", "onConfigurationChanged", "updateUdfpsLocation"
+                    )
                 }
 
                 targetMethods.forEach { method ->
                     hook(method).intercept { chain ->
                         val result = chain.proceed()
-                        try {
-                            val controller = chain.thisObject
-                            val boundsMethod = controller.javaClass.declaredMethods.firstOrNull { it.name == "getUdfpsBounds" }
-                            val bounds = boundsMethod?.invoke(controller) as? Rect
-
-                            val ctx = (chain.args.firstOrNull() as? Context) ?: activeClock?.context
-                            if (bounds != null && bounds.width() > 0 && ctx != null) {
-                                sendUdfpsCoordinates(ctx, bounds.exactCenterX(), bounds.exactCenterY(), bounds.width() / 2f)
-                            } else if (ctx != null) {
-                                val locMethod = controller.javaClass.declaredMethods.firstOrNull { it.name == "getUdfpsLocation" }
-                                val loc = locMethod?.invoke(controller)
-                                val density = ctx.resources.displayMetrics.density
-                                val defaultR = 42f * density
-                                if (loc is PointF) {
-                                    sendUdfpsCoordinates(ctx, loc.x, loc.y, defaultR)
-                                } else if (loc is Point) {
-                                    sendUdfpsCoordinates(ctx, loc.x.toFloat(), loc.y.toFloat(), defaultR)
-                                }
-                            }
-                        } catch (_: Exception) {}
+                        val ctx = (chain.args.firstOrNull() as? Context) ?: activeClock?.context ?: activeRootLayout?.context
+                        if (!extractUdfpsFromAuthController(chain.thisObject, ctx) && ctx != null) {
+                            detectAndPublishUdfpsFromSystem(ctx)
+                        }
                         result
                     }
                 }
@@ -2494,7 +2542,21 @@ class VectorTextClock(context: Context) : TextClock(context) {
     fun refreshSettings() {
         lastIdleTopPx = -1f
         lastIdleBottomPx = -1f
-        clockConfig = loadLockscreenConfigFromProvider(context)
+        val statusResId = resources.getIdentifier("status_bar_height", "dimen", "android")
+        val statusPad = if (statusResId > 0) resources.getDimensionPixelSize(statusResId) else (32f * resources.displayMetrics.density).toInt()
+        val navResId = resources.getIdentifier("navigation_bar_height", "dimen", "android")
+        val navPad = if (navResId > 0) resources.getDimensionPixelSize(navResId) else (24f * resources.displayMetrics.density).toInt()
+        clockConfig = LockscreenSceneRenderer.clampConfigToScreen(
+            context = context,
+            cfg = loadLockscreenConfigFromProvider(context),
+            screenW = CaveArtXposedModule.screenW,
+            screenH = CaveArtXposedModule.screenH,
+            density = resources.displayMetrics.density,
+            statusBarPadPx = statusPad,
+            navBarPadPx = navPad,
+            udfpsY = CaveArtXposedModule.cachedUdfpsY,
+            udfpsRadius = CaveArtXposedModule.cachedUdfpsRadius
+        )
         telemetryZoom = getSettingFloat(context, "telemetry_zoom", LockscreenLayoutSpec.DEFAULT_WALLPAPER_ZOOM)
 
         val mapStr = getSettingString(context, "clock_collision_map", "")
@@ -2642,7 +2704,11 @@ class VectorTextClock(context: Context) : TextClock(context) {
             collisionMap = collisionMap,
             depthMask = depthMaskBitmap,
             rawDepthMap = rawDepthBitmap,
-            zoomFactor = telemetryZoom
+            zoomFactor = telemetryZoom,
+            safeBottomPx = LockscreenSceneRenderer.computeSafeBottomPx(
+                CaveArtXposedModule.screenH, density, 0,
+                CaveArtXposedModule.cachedUdfpsY, CaveArtXposedModule.cachedUdfpsRadius
+            )
         )
 
         val renderRes = ClockEngine.renderForSystemUI(canvas, style, frame, clockConfig)

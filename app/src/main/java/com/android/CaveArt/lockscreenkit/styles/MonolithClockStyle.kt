@@ -17,6 +17,21 @@ class MonolithClockStyle : BaseClockStyle() {
     override fun datePolicy(config: LockscreenConfig): ClockDatePolicy =
         ClockDatePolicy.INTEGRATED_BY_STYLE
 
+    override fun layoutRules(config: LockscreenConfig): ClockLayoutRuleSpec {
+        val hasSideTicker = config.getString(id, "date_mode", "inline_pill") == "edge_ticker"
+        return ClockLayoutRuleSpec(
+            respectFingerprintBottomEdge = true,
+            reserveNotificationBand = true,
+            clampZoomToSafeBounds = true,
+            minFreeNotifBandDp = LockscreenLayoutSpec.MIN_FREE_NOTIF_BAND_DP,
+            extraRightReserveDp = if (hasSideTicker) 34f else 0f,
+            bypassLayoutRules = false
+        )
+    }
+
+    override fun applyScaleToFitBounds(config: LockscreenConfig, fitRatio: Float): LockscreenConfig =
+        config.copy(scale = (config.scale * fitRatio).coerceAtLeast(0.45f))
+
     private class Scratch {
         val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textAlign = Paint.Align.LEFT
@@ -263,7 +278,8 @@ class MonolithClockStyle : BaseClockStyle() {
 
         val posterW = max(wH, wM) + offsetSpread
         val horizW = wH + s.glyphPaint.measureText(":") + wM
-        val totalW = posterW + (horizW - posterW) * p
+        val strokePad = config.getFloat(id, "stroke", 3.5f) * ctx.density * 2f
+        val totalW = (posterW + (horizW - posterW) * p) + strokePad
 
         val dateMode = config.getString(id, "date_mode", "inline_pill")
         val inlineDateExtra = if (dateMode == "inline_pill" && p < 0.35f) {

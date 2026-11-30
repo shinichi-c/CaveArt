@@ -1726,9 +1726,12 @@ object NotificationKitRenderer {
         val belowClear = belowFits && !hitsObstacle(belowRect)
         val aboveClear = aboveFits && !hitsObstacle(aboveRect)
 
+        val anchorIsBelowClock = clockAvoidRect != null && !clockAvoidRect.isEmpty &&
+            anchorRowRect.top >= (clockAvoidRect.bottom - 4f * density)
         val placeBelow = when {
             belowClear -> true
             aboveClear -> false
+            anchorIsBelowClock -> true
             belowFits -> true
             aboveFits -> false
             else -> true

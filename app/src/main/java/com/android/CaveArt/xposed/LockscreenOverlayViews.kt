@@ -361,7 +361,9 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
             statusBarPadPx = getStatusBarPadPx(),
             navBarPadPx = getNavBarPadPx(),
             resolveDetachedOverlap = resolveOverlap,
-            drawnClockBoundsPx = if (resolveOverlap) clockBounds else null
+            drawnClockBoundsPx = if (resolveOverlap) clockBounds else null,
+            udfpsY = CaveArtXposedModule.cachedUdfpsY,
+            udfpsRadius = CaveArtXposedModule.cachedUdfpsRadius
         )
 
     private val pinchDetector = ScaleGestureDetector(

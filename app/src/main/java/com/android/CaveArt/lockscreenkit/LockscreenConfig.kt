@@ -98,6 +98,15 @@ sealed class QuickChipItem {
     ) : QuickChipItem()
 }
 
+data class ClockLayoutRuleSpec(
+    val respectFingerprintBottomEdge: Boolean = true,
+    val reserveNotificationBand: Boolean = true,
+    val clampZoomToSafeBounds: Boolean = true,
+    val minFreeNotifBandDp: Float = 58f,
+    val extraRightReserveDp: Float = 0f,
+    val bypassLayoutRules: Boolean = false
+)
+
 data class LockscreenConfig(
     val styleId: String = "adaptive_vector",
     val clockX: Float = 0f,
@@ -193,7 +202,8 @@ data class ClockFrameContext(
     val collisionMap: FloatArray? = null,
     val depthMask: Bitmap? = null,
     val rawDepthMap: Bitmap? = null,
-    val zoomFactor: Float = 1.10f
+    val zoomFactor: Float = 1.10f,
+    val safeBottomPx: Float = screenH
 )
 
 data class ClockRenderResult(

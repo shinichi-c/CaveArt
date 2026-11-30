@@ -42,14 +42,46 @@ object RootUtils {
     }
 
     
-    fun detectUdfpsLocation(context: Context): Triple<Float, Float, Float>? {
-        
+    fun detectUdfpsFromFingerprintManager(context: Context): Triple<Float, Float, Float>? {
         try {
-            val resId = context.resources.getIdentifier("config_udfps_sensor_props", "array", "android")
-            if (resId > 0) {
-                val arr = context.resources.getIntArray(resId)
-                if (arr.size >= 3 && arr[2] > 0) {
-                    return Triple(arr[0].toFloat(), arr[1].toFloat(), arr[2].toFloat())
+            val fm = context.getSystemService("fingerprint") ?: return null
+            val props = fm.javaClass.getMethod("getSensorPropertiesInternal").invoke(fm) as? List<*> ?: return null
+            for (prop in props) {
+                if (prop == null) continue
+                val loc = try {
+                    prop.javaClass.getMethod("getLocation").invoke(prop)
+                } catch (_: Throwable) {
+                    try { prop.javaClass.getField("location").get(prop) } catch (_: Throwable) { null }
+                } ?: continue
+                val x = (loc.javaClass.getField("sensorLocationX").get(loc) as? Number)?.toFloat() ?: -1f
+                val y = (loc.javaClass.getField("sensorLocationY").get(loc) as? Number)?.toFloat() ?: -1f
+                val r = (loc.javaClass.getField("sensorRadius").get(loc) as? Number)?.toFloat() ?: 0f
+                if (r > 0f && y > 0f) {
+                    return Triple(x, y, r)
+                }
+            }
+        } catch (_: Throwable) {}
+        return null
+    }
+
+    fun detectUdfpsLocation(context: Context): Triple<Float, Float, Float>? {
+        detectUdfpsFromFingerprintManager(context)?.let { return it }
+
+        try {
+            val sysUiCtx = try {
+                context.createPackageContext("com.android.systemui", Context.CONTEXT_IGNORE_SECURITY)
+            } catch (_: Exception) { null }
+            val candidates = listOfNotNull(
+                sysUiCtx?.let { it.resources to "com.android.systemui" },
+                context.resources to "android"
+            )
+            for ((res, pkg) in candidates) {
+                val resId = res.getIdentifier("config_udfps_sensor_props", "array", pkg)
+                if (resId > 0) {
+                    val arr = res.getIntArray(resId)
+                    if (arr.size >= 3 && arr[2] > 0) {
+                        return Triple(arr[0].toFloat(), arr[1].toFloat(), arr[2].toFloat())
+                    }
                 }
             }
         } catch (_: Exception) {}

@@ -13,6 +13,17 @@ class EditorialSplitClockStyle : BaseClockStyle() {
     override fun datePolicy(config: LockscreenConfig): ClockDatePolicy =
         ClockDatePolicy.INTEGRATED_BY_STYLE
 
+    override fun layoutRules(config: LockscreenConfig): ClockLayoutRuleSpec = ClockLayoutRuleSpec(
+        respectFingerprintBottomEdge = true,
+        reserveNotificationBand = true,
+        clampZoomToSafeBounds = true,
+        minFreeNotifBandDp = LockscreenLayoutSpec.MIN_FREE_NOTIF_BAND_DP,
+        bypassLayoutRules = false
+    )
+
+    override fun applyScaleToFitBounds(config: LockscreenConfig, fitRatio: Float): LockscreenConfig =
+        config.copy(scale = (config.scale * fitRatio).coerceAtLeast(0.45f))
+
     private class Scratch {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         val datePaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -53,14 +64,24 @@ class EditorialSplitClockStyle : BaseClockStyle() {
     )
 
     override fun measure(ctx: ClockMeasureContext, config: LockscreenConfig): ClockMeasureResult {
+        val s = scratch.get()!!
         val styleScale = config.scale
         val shrink = 1f - (0.32f * ctx.notificationProgress)
         val digitPx = 124f * ctx.density * styleScale * shrink
         val overlap = config.getFloat(id, "overlap", -0.14f)
+        val align = config.getString(id, "align", "stagger")
         val rowStep = digitPx * (0.86f + overlap)
         val datePillTotalH = 46f * ctx.density * shrink
 
-        val w = digitPx * 2.3f
+        val parts = ctx.timeString.split(":")
+        val hText = parts.getOrElse(0) { "09" }
+        val mText = parts.getOrElse(1) { "41" }
+        s.paint.typeface = ctx.typeface
+        s.paint.textSize = digitPx
+        val staggerShift = if (align == "stagger") digitPx * 0.34f else 0f
+        val measuredW = max(s.paint.measureText(hText), s.paint.measureText(mText)) + staggerShift + (8f * ctx.density)
+
+        val w = max(digitPx * 1.6f, measuredW)
         val h = digitPx * 0.85f + rowStep + datePillTotalH
 
         val collapsedDigitPx = 124f * ctx.density * styleScale * 0.68f

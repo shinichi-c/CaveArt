@@ -533,8 +533,19 @@ fun ClockStudio(
                                                                 screenH = realH,
                                                                 density = densityVal
                                                             )
+                                                            val clamped = LockscreenSceneRenderer.clampConfigToScreen(
+                                                                context = context,
+                                                                cfg = updated,
+                                                                screenW = realW,
+                                                                screenH = realH,
+                                                                density = densityVal,
+                                                                statusBarPadPx = displayGeometry.statusBarHeightPx.toInt(),
+                                                                navBarPadPx = displayGeometry.navBarHeightPx.toInt(),
+                                                                udfpsY = state.udfpsY.floatValue,
+                                                                udfpsRadius = state.udfpsRadius.floatValue
+                                                            )
                                                             withContext(Dispatchers.Main) {
-                                                                state.updateConfig { updated }
+                                                                state.updateConfig { clamped }
                                                             }
                                                         }
                                                     }
