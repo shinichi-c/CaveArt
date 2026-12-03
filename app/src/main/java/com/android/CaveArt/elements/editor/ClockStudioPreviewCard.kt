@@ -146,36 +146,26 @@ fun ClockStudioPreviewCard(
         previewPeekGroupId,
         glanceSnapshot,
         timeString,
-        customTypeface
+        customTypeface,
+        collisionMapArray
     ) {
         if (!showNotificationPreview || previewNotifGroups.isNullOrEmpty()) return@remember false
-        if (notifStyle.collapsesClockWhenNotifsPresent) return@remember true
-        if (notifStyle == NotificationStyle.HIDDEN) return@remember false
-
-        val cfg = state.lockscreenConfig
-        val clockM = activeStyle.measure(previewMeasureContext, cfg)
-        val clockTop = cfg.clockY * densityVal
-        val clockBottom = clockTop + clockM.contentHeightPx
-        val isExt = activeStyle.datePolicy(cfg) == ClockDatePolicy.EXTERNAL_STANDARD && cfg.atGlanceEnabled
-        val dateTop = if (isExt) cfg.dateY * densityVal else -1f
-        val dateBottom = if (isExt) {
-            dateTop + AtAGlanceRenderer.measure(cfg, glanceSnapshot, densityVal, state.dateSize.floatValue, realW).heightPx
-        } else -1f
-
-        LockscreenSceneRenderer.shouldCollapseClockForStyleAndBounds(
-            groups = previewNotifGroups,
-            config = cfg,
+        LockscreenLayoutSolver.solve(
+            context = context,
+            config = state.lockscreenConfig,
             screenW = realW,
             screenH = realH,
             density = densityVal,
-            clockTopPx = clockTop,
-            clockBottomPx = clockBottom,
-            dateTopPx = dateTop,
-            dateBottomPx = dateBottom,
+            statusBarPadPx = statusBarPxInt,
+            navBarPadPx = navBarPxInt,
+            typeface = customTypeface,
+            snapshot = glanceSnapshot,
+            groups = previewNotifGroups,
+            peekGroupId = previewPeekGroupId,
             udfpsY = state.udfpsY.floatValue,
             udfpsRadius = state.udfpsRadius.floatValue,
-            peekGroupId = previewPeekGroupId
-        )
+            collisionMap = collisionMapArray
+        ).shouldCollapseClock
     }
     val targetNotifProgress = if (needsPreviewCollapse) 1f else 0f
     val animatedNotifProgress by animateFloatAsState(
@@ -325,8 +315,8 @@ fun ClockStudioPreviewCard(
                 datePhysicsSpringY.animateTo(
                     targetValue = resolvedY,
                     animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessLow
+                        dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING,
+                        stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
                     )
                 ) {
                     state.updateConfig { it.copy(dateY = value) }

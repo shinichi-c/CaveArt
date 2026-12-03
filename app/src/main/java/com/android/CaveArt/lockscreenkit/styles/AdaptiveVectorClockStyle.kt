@@ -120,17 +120,47 @@ class AdaptiveVectorClockStyle : BaseClockStyle() {
         val layoutP = (if (isVert) 1f else 0f) * (1f - ctx.notificationProgress)
         val w = AdaptiveClockHelper.measureClockWidth(ctx.timeString, curH, curM, ctx.typeface, layoutP)
 
-        val maxDigitPx = maxOf(curH, curM)
-        val verticalMult = if (isVert && ctx.notificationProgress < 0.5f) 2.15f else 1.15f
-        val stretchExtra = if (isStretch && ctx.notificationProgress < 0.5f) maxDigitPx * 1.6f else 0f
-        val strokePad = (strokeW * ctx.density) + (12f * ctx.density)
+        val horizH = maxOf(curH, curM) * 1.04f
+        val vertH = (curH + curM + curH * 0.05f) * 1.02f
+        val baseContentH = horizH + (vertH - horizH) * layoutP
+
+        val rules = layoutRules(config)
+        val notifBand = if (!rules.bypassLayoutRules && rules.reserveNotificationBand) {
+            rules.minFreeNotifBandDp * ctx.density
+        } else 0f
+        val maxStretchFloor = (ctx.safeBottomPx - notifBand).coerceAtLeast(ctx.clockTopY + curH)
+
+        val finalContentH = if (isStretch && ctx.notificationProgress < 0.99f && ctx.collisionMap != null && ctx.collisionMap.isNotEmpty()) {
+            val startX = (ctx.screenW / 2f) - (w / 2f)
+            val stretchedH = AdaptiveClockHelper.measureStretchedHeightPx(
+                timeString = ctx.timeString,
+                startX = startX,
+                startY = ctx.clockTopY,
+                hourSizePx = curH,
+                minSizePx = curM,
+                typeface = ctx.typeface,
+                screenW = ctx.screenW,
+                screenH = ctx.screenH,
+                layoutProgress = layoutP,
+                collisionMap = ctx.collisionMap,
+                density = ctx.density,
+                strokeWidth = strokeW,
+                stretchProgress = 1f - ctx.notificationProgress,
+                maxStretchBottomPx = maxStretchFloor
+            )
+            maxOf(baseContentH, stretchedH)
+        } else {
+            baseContentH
+        }
+
+        val strokePad = (strokeW * ctx.density * 0.5f) + (8f * ctx.density)
 
         return ClockMeasureResult(
             contentWidthPx = w + strokePad * 2f,
-            contentHeightPx = maxDigitPx * verticalMult,
+            contentHeightPx = finalContentH + (strokeW * ctx.density * 0.5f),
             topPadPx = strokePad,
-            bottomPadPx = strokePad + stretchExtra,
-            notificationCollapsedHeightPx = min(baseH, 85f) * ctx.density * 1.2f
+            bottomPadPx = strokePad,
+            notificationCollapsedHeightPx = min(baseH, 85f) * ctx.density * 1.15f
         )
     }
 
@@ -175,9 +205,9 @@ class AdaptiveVectorClockStyle : BaseClockStyle() {
                 val rules = layoutRules(config)
                 if (!rules.bypassLayoutRules && rules.respectFingerprintBottomEdge) {
                     val notifBand = if (rules.reserveNotificationBand) rules.minFreeNotifBandDp * frame.density else 0f
-                    (frame.safeBottomPx - notifBand).coerceAtLeast(startY + hPx)
+                    minOf(frame.safeBottomPx, frame.screenH - notifBand).coerceAtLeast(startY + hPx)
                 } else {
-                    frame.screenH
+                    frame.safeBottomPx
                 }
             }
         )
@@ -208,6 +238,8 @@ class AdaptiveVectorClockStyle : BaseClockStyle() {
         s.combinedPath.addPath(paths.colon)
         s.combinedPath.addPath(paths.mins)
         s.combinedPath.computeBounds(s.bounds, true)
+        val halfStroke = strokeW * frame.density * 0.5f
+        s.bounds.inset(-halfStroke, -halfStroke)
 
         s.paint.strokeWidth = strokeW * frame.density
         s.paint.pathEffect = CornerPathEffect(roundness * frame.density)

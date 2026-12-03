@@ -180,6 +180,7 @@ class SpringFloat(
 class CaveArtXposedModule : XposedModule() {
 
     companion object {
+        val customStageId = View.generateViewId()
         val customClockId = View.generateViewId()
         val customDateId = View.generateViewId()
         val customNotifsId = View.generateViewId()
@@ -191,6 +192,7 @@ class CaveArtXposedModule : XposedModule() {
         var screenW = 1080f
         var screenH = 2400f
 
+        var activeStage: UnifiedLockscreenStage? = null
         var activeClock: VectorTextClock? = null
         var activeDate: IndependentDateView? = null
         var activeNotifsView: LockscreenNotificationsView? = null
@@ -666,6 +668,7 @@ class CaveArtXposedModule : XposedModule() {
         fun setEditMode(active: Boolean) {
             isEditModeActive = active
             val root = activeRootLayout ?: return
+            val stage = activeStage
             val clock = activeClock
             val date = activeDate
             val notifs = activeNotifsView
@@ -688,26 +691,17 @@ class CaveArtXposedModule : XposedModule() {
             } else {
                 for (i in 0 until root.childCount) {
                     val child = root.getChildAt(i)
-                    if (child.id == customClockId) {
+                    if (child.id == customStageId) {
                         child.animate().cancel()
                         child.animate().alpha(1f).setDuration(180L).start()
-                        continue
-                    }
-                    if (child.id == customDateId) {
-                        val showExt = clock?.activeDatePolicy() == ClockDatePolicy.EXTERNAL_STANDARD &&
-                            clock.clockConfig.atGlanceEnabled
-                        child.animate().cancel()
-                        child.animate().alpha(if (showExt) 1f else 0f).setDuration(180L).start()
-                        continue
-                    }
-                    if (child.id == customNotifsId) {
                         notifs?.animate()?.cancel()
                         notifs?.updateVisibilityState()
                         if (!isEditorDismissing) {
-                            child.animate().alpha(1f).setDuration(180L).start()
+                            notifs?.animate()?.alpha(1f)?.setDuration(180L)?.start()
                         } else {
-                            child.alpha = 0f
+                            notifs?.alpha = 0f
                         }
+                        stage?.applySynchronizedFrame()
                         continue
                     }
                     val prevAlpha = savedChildAlphas[child] ?: continue
@@ -743,56 +737,19 @@ class CaveArtXposedModule : XposedModule() {
                 clock.reloadDepthMaskAsync()
             }
 
-            computeEffectiveMargins(ctx)
-            val measured = clock.measureForCurrentState(0f)
-            val visualClockTopMarginPx = if (measured.wantsFullScreenBounds) {
-                0
-            } else {
-                (effectiveTopMarginPx - measured.topPadPx).toInt().coerceAtLeast(0)
-            }
-
-            (clock.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
-                val targetW = if (measured.wantsFullScreenBounds) screenW.toInt() else -1
-                val targetH = if (measured.wantsFullScreenBounds) screenH.toInt() else -2
-                if (lp.topMargin != visualClockTopMarginPx || lp.width != targetW || lp.height != targetH) {
-                    lp.width = targetW
-                    lp.height = targetH
-                    lp.topMargin = visualClockTopMarginPx
-                    clock.layoutParams = lp
-                }
-            }
-            clock.updateInterpolatedPositions()
-            clock.syncFrameLoop()
-            clock.requestLayout()
-            clock.invalidate()
-
             if (date != null) {
                 date.clockConfig = cfg
                 val dateX = if (cfg.dateAttached) cfg.clockX else cfg.dateX
                 date.userTranslationX = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, dateX, dm)
                 date.isAttachedToClock = cfg.dateAttached
                 date.dateFormatIndex = cfg.dateFormat
-
-                val dateSp = LockscreenSceneRenderer.computeDateSizeSp(cfg)
-                date.updateSizeFromClock(dateSp)
-
-                val showExt = clock.activeDatePolicy() == ClockDatePolicy.EXTERNAL_STANDARD && cfg.atGlanceEnabled
-                date.visibility = if (showExt) View.VISIBLE else View.GONE
-
-                (date.layoutParams as? ViewGroup.MarginLayoutParams)?.let { dlp ->
-                    if (dlp.topMargin != effectiveDateTopMarginPx) {
-                        dlp.topMargin = effectiveDateTopMarginPx
-                        date.layoutParams = dlp
-                    }
-                }
+                date.updateSizeFromClock(LockscreenSceneRenderer.computeDateSizeSp(cfg))
                 date.updateTimeDirectly()
-                date.updatePosition()
-                date.requestLayout()
-                date.invalidate()
-                date.checkAndResolveOverlap(animated = false)
             }
 
             notifs?.updateConfig(cfg)
+            activeStage?.applySynchronizedFrame()
+            clock.syncFrameLoop()
             activeRootLayout?.let { root ->
                 SystemUIHider.syncKeyguardNotificationVisibility(root, shouldHideStockNotifs())
             }
@@ -801,8 +758,11 @@ class CaveArtXposedModule : XposedModule() {
         fun updateNotificationShift(context: Context, hasNotifications: Boolean) {
             val effective = if (isEditModeActive) false else hasNotifications
             isShiftedForNotifications = effective
-            activeClock?.setClockState(effective)
-            activeDate?.setDateState(effective)
+            activeStage?.setCollapsedForNotifications(effective)
+                ?: run {
+                    activeClock?.setClockState(effective)
+                    activeDate?.setDateState(effective)
+                }
             activeNotifsView?.invalidate()
         }
 
@@ -1458,7 +1418,7 @@ class CaveArtXposedModule : XposedModule() {
                         OverlapPreventionHelper.initIds(context)
                         refreshCachedLockEditSettings(context)
 
-                        if (rootLayout.findViewById<View>(customClockId) == null) {
+                        if (rootLayout.findViewById<View>(customStageId) == null) {
                             val initialConfig = loadLockscreenConfigFromProvider(context)
                             val collMap = getSettingString(context, "clock_collision_map", "")
                             val dateSize = LockscreenSceneRenderer.computeDateSizeSp(initialConfig)
@@ -1469,60 +1429,49 @@ class CaveArtXposedModule : XposedModule() {
                             val dateX = if (initialConfig.dateAttached) initialConfig.clockX else initialConfig.dateX
                             val dateXPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, dateX, context.resources.displayMetrics)
 
-                            val myCustomClock = VectorTextClock(context).apply {
-                                id = customClockId
-                                format12Hour = "hh:mm"
-                                format24Hour = "HH:mm"
+                            val stage = UnifiedLockscreenStage(context).apply {
+                                id = customStageId
+                                translationZ = 50f
+                                elevation = 50f
+                            }
+                            val myCustomClock = stage.clockView.apply {
                                 clockConfig = initialConfig
                                 telemetryZoom = getSettingFloat(context, "telemetry_zoom", LockscreenLayoutSpec.DEFAULT_WALLPAPER_ZOOM)
                                 collisionMap = if (collMap.isNotEmpty()) collMap.split(",").mapNotNull { it.toFloatOrNull() }.toFloatArray() else null
                                 userTranslationX = initialXPx
-                                translationX = 0f
-                                translationY = currentShiftY
-                                translationZ = 50f
-                                elevation = 50f
                             }
                             myCustomClock.reloadDepthMaskAsync()
-                            activeClock = myCustomClock
 
-                            val showExt = myCustomClock.activeDatePolicy() == ClockDatePolicy.EXTERNAL_STANDARD &&
-                                initialConfig.atGlanceEnabled
-                            val myCustomDate = IndependentDateView(context).apply {
-                                id = customDateId
+                            val myCustomDate = stage.dateView.apply {
                                 clockConfig = initialConfig
                                 dateFormatIndex = initialConfig.dateFormat
                                 isAttachedToClock = initialConfig.dateAttached
                                 dynamicDateSizeSp = dateSize
                                 setTextSize(TypedValue.COMPLEX_UNIT_SP, dateSize)
                                 userTranslationX = dateXPx
-                                translationX = dateXPx
-                                translationY = currentShiftY
-                                translationZ = 60f
-                                elevation = 60f
-                                visibility = if (showExt) View.VISIBLE else View.GONE
                             }
-                            activeDate = myCustomDate
 
-                            val myCustomNotifs = LockscreenNotificationsView(context).apply {
-                                id = customNotifsId
+                            val myCustomNotifs = stage.notifsView.apply {
                                 clockConfig = initialConfig
                                 groups = CaveArtNotifSystemBridge.activeGroups
                                 isDozingState = isDozing
-                                translationZ = 55f
-                                elevation = 55f
                                 updateVisibilityState()
                             }
+
+                            activeStage = stage
+                            activeClock = myCustomClock
+                            activeDate = myCustomDate
                             activeNotifsView = myCustomNotifs
 
                             computeEffectiveMargins(context)
+                            stage.applySynchronizedFrame()
 
                             rootLayout.viewTreeObserver.addOnPreDrawListener {
                                 if (largeId != 0) rootLayout.findViewById<View>(largeId)?.apply { if (visibility != View.GONE) visibility = View.GONE; if (alpha != 0f) alpha = 0f; scaleX = 0f; scaleY = 0f }
                                 if (smallId != 0) rootLayout.findViewById<View>(smallId)?.apply { if (visibility != View.GONE) visibility = View.GONE; if (alpha != 0f) alpha = 0f; scaleX = 0f; scaleY = 0f }
                                 if (isEditModeActive) {
                                     hideStockSettingsPopupIfPresent(rootLayout)
-                                    if (myCustomClock.alpha != 0f) myCustomClock.alpha = 0f
-                                    if (myCustomDate.alpha != 0f) myCustomDate.alpha = 0f
+                                    if (stage.alpha != 0f) stage.alpha = 0f
                                     if (myCustomNotifs.alpha != 0f) myCustomNotifs.alpha = 0f
                                     if (myCustomNotifs.visibility != View.GONE) myCustomNotifs.visibility = View.GONE
                                 } else if (isEditorDismissing) {
@@ -1535,10 +1484,7 @@ class CaveArtXposedModule : XposedModule() {
 
                             val lpClass = classLoader.loadClass("androidx.constraintlayout.widget.ConstraintLayout\$LayoutParams")
                             val lpConstructor = lpClass.getConstructor(Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
-
-                            rootLayout.addView(myCustomClock, lpConstructor.newInstance(-1, -2) as ViewGroup.LayoutParams)
-                            rootLayout.addView(myCustomDate, lpConstructor.newInstance(-2, -2) as ViewGroup.LayoutParams)
-                            rootLayout.addView(myCustomNotifs, lpConstructor.newInstance(-1, -1) as ViewGroup.LayoutParams)
+                            rootLayout.addView(stage, lpConstructor.newInstance(-1, -1) as ViewGroup.LayoutParams)
 
                             CaveArtNotifSystemBridge.scheduleRefresh(context)
 
@@ -1761,44 +1707,22 @@ class CaveArtXposedModule : XposedModule() {
 
                             computeEffectiveMargins(context)
                             val density = context.resources.displayMetrics.density
-                            val measured = clock.measureForCurrentState(notificationProgress = 0f)
-
-                            val visualClockTopMarginPx = if (measured.wantsFullScreenBounds) {
-                                0
-                            } else {
-                                (effectiveTopMarginPx - measured.topPadPx).toInt().coerceAtLeast(0)
-                            }
-
-                            constrainWidth?.invoke(cs, customClockId, if (measured.wantsFullScreenBounds) screenW.toInt() else -1)
-                            constrainHeight?.invoke(cs, customClockId, if (measured.wantsFullScreenBounds) screenH.toInt() else -2)
-                            connect.invoke(cs, customClockId, 3, 0, 3, visualClockTopMarginPx)
-                            connect.invoke(cs, customClockId, 6, 0, 6, 0)
-                            connect.invoke(cs, customClockId, 7, 0, 7, 0)
-                            setVisibility.invoke(cs, customClockId, 0)
-                            setAlpha?.invoke(cs, customClockId, if (isEditModeActive) 0f else 1f)
-
                             val showExternalDate = clock.activeDatePolicy() == ClockDatePolicy.EXTERNAL_STANDARD &&
                                 clock.clockConfig.atGlanceEnabled
-                            constrainWidth?.invoke(cs, customDateId, -2)
-                            constrainHeight?.invoke(cs, customDateId, -2)
-                            connect.invoke(cs, customDateId, 3, 0, 3, effectiveDateTopMarginPx)
-                            connect.invoke(cs, customDateId, 6, 0, 6, 0)
-                            connect.invoke(cs, customDateId, 7, 0, 7, 0)
-                            setVisibility.invoke(cs, customDateId, if (showExternalDate) 0 else 8)
-                            setAlpha?.invoke(cs, customDateId, if (!isEditModeActive && showExternalDate) 1f else 0f)
-
                             val showCustomNotifs = !isEditModeActive &&
                                 statusBarState == 1 &&
                                 notifStyle != NotificationStyle.STOCK &&
                                 notifStyle != NotificationStyle.HIDDEN &&
                                 CaveArtNotifSystemBridge.activeGroups.isNotEmpty()
-                            constrainWidth?.invoke(cs, customNotifsId, screenW.toInt())
-                            constrainHeight?.invoke(cs, customNotifsId, screenH.toInt())
-                            connect.invoke(cs, customNotifsId, 3, 0, 3, 0)
-                            connect.invoke(cs, customNotifsId, 6, 0, 6, 0)
-                            connect.invoke(cs, customNotifsId, 7, 0, 7, 0)
-                            setVisibility.invoke(cs, customNotifsId, if (showCustomNotifs) 0 else 8)
-                            setAlpha?.invoke(cs, customNotifsId, if (showCustomNotifs) 1f else 0f)
+
+                            constrainWidth?.invoke(cs, customStageId, -1)
+                            constrainHeight?.invoke(cs, customStageId, -1)
+                            connect.invoke(cs, customStageId, 3, 0, 3, 0)
+                            connect.invoke(cs, customStageId, 4, 0, 4, 0)
+                            connect.invoke(cs, customStageId, 6, 0, 6, 0)
+                            connect.invoke(cs, customStageId, 7, 0, 7, 0)
+                            setVisibility.invoke(cs, customStageId, 0)
+                            setAlpha?.invoke(cs, customStageId, if (isEditModeActive) 0f else 1f)
 
                             try {
                                 val clockCurrentY = if (hasNotifications) getCompactClockTopPx(context) else effectiveTopMarginPx.toFloat()
@@ -1891,46 +1815,173 @@ class CaveArtXposedModule : XposedModule() {
         date.visibility = if (showExternalDate) View.VISIBLE else View.GONE
 
         computeEffectiveMargins(context)
-        val measured = clock.measureForCurrentState(notificationProgress = 0f)
-        val visualClockTopMarginPx = if (measured.wantsFullScreenBounds) {
-            0
-        } else {
-            (effectiveTopMarginPx - measured.topPadPx).toInt().coerceAtLeast(0)
-        }
-
-        try {
-            val constraintSetClass = classLoader.loadClass("androidx.constraintlayout.widget.ConstraintSet")
-            val constraintLayoutClass = classLoader.loadClass("androidx.constraintlayout.widget.ConstraintLayout")
-            if (constraintLayoutClass.isInstance(rootLayout)) {
-                val set = constraintSetClass.getDeclaredConstructor().newInstance()
-                constraintSetClass.getMethod("clone", constraintLayoutClass).invoke(set, rootLayout)
-                constraintSetClass.getMethod("setMargin", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
-                    .invoke(set, customClockId, 3, visualClockTopMarginPx)
-                constraintSetClass.getMethod("setMargin", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
-                    .invoke(set, customDateId, 3, effectiveDateTopMarginPx)
-                constraintSetClass.getMethod("setVisibility", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
-                    .invoke(set, customDateId, if (showExternalDate) 0 else 8)
-                constraintSetClass.getMethod("applyTo", constraintLayoutClass).invoke(set, rootLayout)
-            }
-        } catch (_: Exception) {}
-
         clock.reloadDepthMaskAsync()
-        clock.updateInterpolatedPositions()
         clock.syncFrameLoop()
-        clock.requestLayout()
-        clock.invalidate()
-
         date.updateTimeDirectly()
-        date.updatePosition()
-        date.requestLayout()
-        date.invalidate()
+        activeNotifsView?.updateConfig(cfg)
 
         val shouldShift = shouldCollapseClockForNotifications(context, CaveArtNotifSystemBridge.activeGroups)
         updateNotificationShift(context, shouldShift)
-
-        activeNotifsView?.updateConfig(cfg)
+        activeStage?.applySynchronizedFrame()
         SystemUIHider.syncKeyguardNotificationVisibility(rootLayout, shouldHideStockNotifs())
-        date.checkAndResolveOverlap(animated = true)
+    }
+}
+
+class UnifiedLockscreenStage(context: Context) : android.widget.FrameLayout(context) {
+
+    val clockView = VectorTextClock(context).apply {
+        id = CaveArtXposedModule.customClockId
+        format12Hour = "hh:mm"
+        format24Hour = "HH:mm"
+        translationZ = 50f
+        elevation = 50f
+    }
+
+    val dateView = IndependentDateView(context).apply {
+        id = CaveArtXposedModule.customDateId
+        translationZ = 60f
+        elevation = 60f
+    }
+
+    val notifsView = LockscreenNotificationsView(context).apply {
+        id = CaveArtXposedModule.customNotifsId
+        translationZ = 55f
+        elevation = 55f
+    }
+
+    var collapseProgress: Float = 0f
+        private set
+    private var targetCollapsed: Boolean = false
+    private val collapseHolder = androidx.dynamicanimation.animation.FloatValueHolder(0f)
+    private var collapseSpring: androidx.dynamicanimation.animation.SpringAnimation? = null
+
+    var currentLayout: ResolvedLockscreenLayout? = null
+        private set
+
+    init {
+        isClickable = false
+        isFocusable = false
+        clipChildren = false
+        clipToPadding = false
+        addView(clockView, LayoutParams(-1, -1))
+        addView(dateView, LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
+        addView(notifsView, LayoutParams(-1, -1))
+    }
+
+    override fun onTouchEvent(event: MotionEvent?): Boolean = false
+
+    fun solveIdleCollapseState(groups: List<LockNotifAppGroup>, peekGroupId: String?): Boolean {
+        val density = resources.displayMetrics.density
+        val cfg = clockView.clockConfig
+        val isAmbient = CaveArtXposedModule.isDozing || notifsView.dozeAmount >= 0.30f
+        return LockscreenLayoutSolver.solve(
+            context = context,
+            config = cfg,
+            screenW = CaveArtXposedModule.screenW,
+            screenH = CaveArtXposedModule.screenH,
+            density = density,
+            typeface = ClockTypefaceResolver.resolve(context, cfg.font),
+            snapshot = dateView.currentSnapshotOrCollect(),
+            groups = groups,
+            collapseProgress = 0f,
+            peekGroupId = peekGroupId,
+            udfpsY = CaveArtXposedModule.cachedUdfpsY,
+            udfpsRadius = CaveArtXposedModule.cachedUdfpsRadius,
+            collisionMap = clockView.collisionMap,
+            isEditMode = CaveArtXposedModule.isEditModeActive,
+            isAmbient = isAmbient,
+            actualIdleClockBounds = if (collapseProgress <= 0.001f && !clockView.lastRenderedBounds.isEmpty) clockView.lastRenderedBounds else null
+        ).shouldCollapseClock
+    }
+
+    fun setCollapsedForNotifications(collapsed: Boolean, immediate: Boolean = false) {
+        if (collapsed == targetCollapsed && !immediate && (collapseSpring?.isRunning == true || abs(collapseProgress - (if (collapsed) 1f else 0f)) < 0.001f)) {
+            return
+        }
+        targetCollapsed = collapsed
+        val targetVal = if (collapsed) 100f else 0f
+
+        if (immediate) {
+            collapseSpring?.cancel()
+            collapseProgress = if (collapsed) 1f else 0f
+            applySynchronizedFrame()
+            clockView.syncFrameLoop()
+            return
+        }
+
+        collapseSpring?.cancel()
+        collapseHolder.value = collapseProgress * 100f
+        collapseSpring = androidx.dynamicanimation.animation.SpringAnimation(collapseHolder).apply {
+            minimumVisibleChange = 0.1f
+            spring = androidx.dynamicanimation.animation.SpringForce(targetVal).apply {
+                stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
+                dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING
+            }
+            addUpdateListener { _, value, _ ->
+                collapseProgress = (value / 100f).coerceIn(0f, 1.05f)
+                applySynchronizedFrame()
+            }
+            addEndListener { _, _, _, _ ->
+                collapseProgress = if (targetCollapsed) 1f else 0f
+                applySynchronizedFrame()
+                clockView.syncFrameLoop()
+            }
+            start()
+        }
+        clockView.syncFrameLoop()
+    }
+
+    fun recomputeLayout() {
+        applySynchronizedFrame()
+    }
+
+    fun applySynchronizedFrame() {
+        val density = resources.displayMetrics.density
+        val cfg = clockView.clockConfig
+        val isAmbient = CaveArtXposedModule.isDozing || notifsView.dozeAmount >= 0.30f
+        val snap = dateView.currentSnapshotOrCollect()
+        val resolved = LockscreenLayoutSolver.solve(
+            context = context,
+            config = cfg,
+            screenW = CaveArtXposedModule.screenW,
+            screenH = CaveArtXposedModule.screenH,
+            density = density,
+            typeface = ClockTypefaceResolver.resolve(context, cfg.font),
+            snapshot = snap,
+            groups = notifsView.groups,
+            collapseProgress = collapseProgress,
+            peekGroupId = notifsView.currentPeekGroupId(),
+            peekProgress = notifsView.currentPeekProgress(),
+            udfpsY = CaveArtXposedModule.cachedUdfpsY,
+            udfpsRadius = CaveArtXposedModule.cachedUdfpsRadius,
+            collisionMap = clockView.collisionMap,
+            isEditMode = CaveArtXposedModule.isEditModeActive,
+            isAmbient = isAmbient,
+            actualIdleClockBounds = if (collapseProgress <= 0.001f && !clockView.lastRenderedBounds.isEmpty) clockView.lastRenderedBounds else null
+        )
+        currentLayout = resolved
+
+        CaveArtXposedModule.effectiveTopMarginPx = resolved.clockTopY.roundToInt()
+        CaveArtXposedModule.effectiveDateTopMarginPx = resolved.dateTopY.roundToInt()
+
+        clockView.notificationProgress = collapseProgress.coerceIn(0f, 1f)
+        clockView.translationX = 0f
+        clockView.translationY = 0f
+        clockView.invalidate()
+
+        dateView.notificationProgress = collapseProgress.coerceIn(0f, 1f)
+        dateView.visibility = if (resolved.hasExternalDate) View.VISIBLE else View.GONE
+        if (resolved.hasExternalDate) {
+            dateView.applySolvedPosition(resolved.dateSizeSp, resolved.dateCenterX, resolved.dateTopY)
+        }
+
+        notifsView.updateCardsContainerPositionOnly()
+        notifsView.invalidate()
+    }
+
+    override fun onDetachedFromWindow() {
+        collapseSpring?.cancel()
+        super.onDetachedFromWindow()
     }
 }
 
@@ -1990,6 +2041,29 @@ class IndependentDateView(context: Context) : View(context) {
     }
 
     override fun onTouchEvent(event: MotionEvent?): Boolean = false
+
+    fun currentSnapshotOrCollect(): AtAGlanceSnapshot {
+        if (snapshot.dateText.isEmpty()) {
+            snapshot = AtAGlanceDataCollector.collect(context, clockConfig)
+        }
+        return snapshot
+    }
+
+    fun applySolvedPosition(sizeSp: Float, centerX: Float, topY: Float) {
+        if (abs(currentSizeSp - sizeSp) > 0.05f) {
+            currentSizeSp = sizeSp
+            requestLayout()
+        }
+        val m = AtAGlanceRenderer.measure(
+            clockConfig, currentSnapshotOrCollect(),
+            resources.displayMetrics.density, currentSizeSp, CaveArtXposedModule.screenW
+        )
+        lastMeasuredW = m.widthPx
+        lastMeasuredH = m.heightPx
+        translationX = centerX - (m.widthPx / 2f)
+        translationY = topY
+        invalidate()
+    }
 
     fun measureCompactHeightPx(): Float {
         val density = resources.displayMetrics.density
@@ -2083,6 +2157,15 @@ class IndependentDateView(context: Context) : View(context) {
     }
 
     fun updatePosition() {
+        val stage = CaveArtXposedModule.activeStage
+        if (stage != null && parent === stage) {
+            stage.currentLayout?.let { resolved ->
+                if (resolved.hasExternalDate) {
+                    applySolvedPosition(resolved.dateSizeSp, resolved.dateCenterX, resolved.dateTopY)
+                }
+            }
+            return
+        }
         val density = resources.displayMetrics.density
         val targetYPx = LockscreenLayoutSpec.COMPACT_DATE_TOP_DP * density
         val userY = CaveArtXposedModule.effectiveDateTopMarginPx.toFloat()
@@ -2195,10 +2278,13 @@ class IndependentDateView(context: Context) : View(context) {
             lastMeasuredH = m.heightPx
             if (abs(prevW - m.widthPx) > 1f || abs(prevH - m.heightPx) > 1f) {
                 requestLayout()
-                updatePosition()
-                CaveArtXposedModule.activeClock?.updateInterpolatedPositions()
-                CaveArtXposedModule.activeClock?.invalidate()
-                CaveArtXposedModule.activeNotifsView?.invalidate()
+                CaveArtXposedModule.activeStage?.applySynchronizedFrame()
+                    ?: run {
+                        updatePosition()
+                        CaveArtXposedModule.activeClock?.updateInterpolatedPositions()
+                        CaveArtXposedModule.activeClock?.invalidate()
+                        CaveArtXposedModule.activeNotifsView?.invalidate()
+                    }
             }
             invalidate()
             checkAndResolveOverlap(animated = true)
@@ -2618,6 +2704,12 @@ class VectorTextClock(context: Context) : TextClock(context) {
     }
 
     fun updateInterpolatedPositions() {
+        val stage = CaveArtXposedModule.activeStage
+        if (stage != null && parent === stage) {
+            translationX = 0f
+            translationY = 0f
+            return
+        }
         translationX = 0f
         if (lastWantsFullScreen) {
             translationY = 0f
@@ -2631,6 +2723,14 @@ class VectorTextClock(context: Context) : TextClock(context) {
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val stage = CaveArtXposedModule.activeStage
+        if (stage != null && parent === stage) {
+            setMeasuredDimension(
+                CaveArtXposedModule.screenW.toInt().coerceAtLeast(1),
+                CaveArtXposedModule.screenH.toInt().coerceAtLeast(1)
+            )
+            return
+        }
         val m = measureForCurrentState(0f)
         if (m.wantsFullScreenBounds) {
             setMeasuredDimension(
@@ -2676,10 +2776,18 @@ class VectorTextClock(context: Context) : TextClock(context) {
         val maxAllowedTransX = ((CaveArtXposedModule.screenW / 2f) - halfClockW - sideMargin).coerceAtLeast(0f)
         val safeUserX = userTranslationX.coerceIn(minAllowedTransX, maxAllowedTransX)
 
-        val currentCenterX = (CaveArtXposedModule.screenW / 2f) + (safeUserX * (1f - notificationProgress))
+        val solvedLayout = CaveArtXposedModule.activeStage?.currentLayout
+        val currentCenterX = solvedLayout?.clockCenterX
+            ?: ((CaveArtXposedModule.screenW / 2f) + (safeUserX * (1f - notificationProgress)))
         val userTopY = CaveArtXposedModule.effectiveTopMarginPx.toFloat()
         val notifTopY = CaveArtXposedModule.getCompactClockTopPx(context)
-        val currentClockTopY = userTopY + (notifTopY - userTopY) * notificationProgress
+        val currentClockTopY = solvedLayout?.clockTopY
+            ?: (userTopY + (notifTopY - userTopY) * notificationProgress)
+        val safeStretchBottomPx = solvedLayout?.maxClockStretchBottomPx
+            ?: LockscreenSceneRenderer.computeSafeBottomPx(
+                CaveArtXposedModule.screenH, density, 0,
+                CaveArtXposedModule.cachedUdfpsY, CaveArtXposedModule.cachedUdfpsRadius
+            )
 
         getLocationOnScreen(screenPos)
         val absX = screenPos[0].toFloat()
@@ -2705,10 +2813,7 @@ class VectorTextClock(context: Context) : TextClock(context) {
             depthMask = depthMaskBitmap,
             rawDepthMap = rawDepthBitmap,
             zoomFactor = telemetryZoom,
-            safeBottomPx = LockscreenSceneRenderer.computeSafeBottomPx(
-                CaveArtXposedModule.screenH, density, 0,
-                CaveArtXposedModule.cachedUdfpsY, CaveArtXposedModule.cachedUdfpsRadius
-            )
+            safeBottomPx = safeStretchBottomPx
         )
 
         val renderRes = ClockEngine.renderForSystemUI(canvas, style, frame, clockConfig)
@@ -2722,6 +2827,7 @@ class VectorTextClock(context: Context) : TextClock(context) {
                 CaveArtXposedModule.activeNotifsView?.let { nv ->
                     nv.post {
                         CaveArtXposedModule.refreshClockCollapseState(context)
+                        CaveArtXposedModule.activeStage?.applySynchronizedFrame()
                         nv.updateCardsContainerPositionOnly()
                         nv.invalidate()
                     }

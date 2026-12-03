@@ -588,7 +588,13 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
         if (peekGroupId != null) animatePeek(null)
     }
 
+    fun currentPeekGroupId(): String? = peekGroupId
+    fun currentPeekProgress(): Float = peekProgress
+
     fun requiresClockCollapseForOverlap(): Boolean {
+        CaveArtXposedModule.activeStage?.let { stage ->
+            return stage.solveIdleCollapseState(groups, peekGroupId)
+        }
         val (fullClockTop, fullClockBottom, fullDateBottom) = CaveArtXposedModule.computeFullClockHeaderMetricsPx(context)
         val fullDateTop = if (fullDateBottom > 0f) CaveArtXposedModule.effectiveDateTopMarginPx.toFloat() else -1f
         return LockscreenSceneRenderer.shouldCollapseClockForStyleAndBounds(
@@ -1128,8 +1134,16 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
         if (cardsScrollView.visibility != View.VISIBLE) return
         val sw = CaveArtXposedModule.screenW
         val sh = CaveArtXposedModule.screenH
-        val anchorBottom = CaveArtXposedModule.computeCurrentHeaderBottomPx(context)
-        val baseMaxBottom = LockscreenSceneRenderer.computeNotificationsMaxBottomPx(
+        val stage = CaveArtXposedModule.activeStage
+        val layout = stage?.currentLayout
+        val collapseP = stage?.collapseProgress ?: CaveArtXposedModule.activeClock?.notificationProgress ?: 0f
+
+        val anchorBottom = if (layout != null) {
+            max(layout.clockBoundsEst.bottom, layout.dateBoundsEst?.bottom ?: -1f)
+        } else {
+            CaveArtXposedModule.computeCurrentHeaderBottomPx(context)
+        }
+        val baseMaxBottom = layout?.notifMaxBottomPx ?: LockscreenSceneRenderer.computeNotificationsMaxBottomPx(
             screenH = sh,
             density = density,
             udfpsY = CaveArtXposedModule.cachedUdfpsY,
@@ -1140,11 +1154,24 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
         } else {
             minOf(baseMaxBottom - (16f * density), sh - (176f * density))
         }
-        val topY = (anchorBottom + (LockscreenLayoutSpec.NOTIF_PUSH_MARGIN_DP * density))
-            .coerceAtLeast(LockscreenLayoutSpec.NOTIF_CLOCK_TOP_DP * density)
-            .coerceAtMost((maxBottom - 74f * density).coerceAtLeast(LockscreenLayoutSpec.NOTIF_CLOCK_TOP_DP * density))
 
-        val maxH = (maxBottom - topY).roundToInt().coerceAtLeast((74f * density).roundToInt())
+        val idealTopY = (anchorBottom + (LockscreenLayoutSpec.NOTIF_PUSH_MARGIN_DP * density))
+            .coerceAtLeast(LockscreenLayoutSpec.NOTIF_CLOCK_TOP_DP * density)
+        val topY = idealTopY.coerceAtMost(maxBottom)
+        val availH = (maxBottom - topY).coerceAtLeast(0f)
+
+        if (aodMorphProgress <= 0.01f) {
+            val collapseAlpha = if (availH < 74f * density && collapseP < 0.78f) {
+                M3NotifPhysicsMath.windowedProgress(collapseP, 0.15f, 0.75f)
+            } else {
+                1f
+            }
+            if (abs(cardsScrollView.alpha - collapseAlpha) > 0.01f) {
+                cardsScrollView.alpha = collapseAlpha
+            }
+        }
+
+        val maxH = availH.roundToInt().coerceAtLeast((74f * density).roundToInt())
         if (abs(maxScrollHeightPx - maxH) > 2) {
             maxScrollHeightPx = maxH
             cardsScrollView.requestLayout()
@@ -1361,12 +1388,13 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             cardsScrollView.visibility = View.GONE
         }
 
+        val stage = CaveArtXposedModule.activeStage
+        val resolved = stage?.currentLayout
         val sw = CaveArtXposedModule.screenW
         val sh = CaveArtXposedModule.screenH
         val zoom = CaveArtXposedModule.activeClock?.telemetryZoom ?: LockscreenLayoutSpec.DEFAULT_WALLPAPER_ZOOM
 
-        val anchorBottom = CaveArtXposedModule.computeCurrentHeaderBottomPx(context)
-        val maxBottom = LockscreenSceneRenderer.computeNotificationsMaxBottomPx(
+        val maxBottom = resolved?.notifMaxBottomPx ?: LockscreenSceneRenderer.computeNotificationsMaxBottomPx(
             screenH = sh,
             density = density,
             udfpsY = CaveArtXposedModule.cachedUdfpsY,
@@ -1384,8 +1412,9 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             screenW = sw
         )
 
-        val clockProgress = CaveArtXposedModule.activeClock?.notificationProgress ?: 0f
+        val clockProgress = stage?.collapseProgress ?: CaveArtXposedModule.activeClock?.notificationProgress ?: 0f
         val isCollapsingNow = style.collapsesClockWhenNotifsPresent ||
+            (resolved?.shouldCollapseClock == true) ||
             CaveArtXposedModule.isShiftedForNotifications ||
             clockProgress > 0.02f
         val openPeekH = if (isCollapsingNow && peekGroupId != null && peekProgress > 0.05f) {
@@ -1397,25 +1426,25 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
         } else 0f
         val effectiveNotifH = notifH + openPeekH
 
-        val (clockTopPx, dateBottomPx) = CaveArtXposedModule.computeCurrentHeaderBoundsPx(context)
-        val dateTopPx = CaveArtXposedModule.computeCurrentDateTopPx(context)
+        val clockRect = CaveArtXposedModule.activeClock?.lastRenderedBounds?.takeIf { !it.isEmpty }
+            ?: resolved?.clockBoundsEst
+        val activeDateView = CaveArtXposedModule.activeDate
+        val dateRect = if (activeDateView != null && activeDateView.visibility == View.VISIBLE) {
+            resolved?.dateBoundsEst
+        } else null
+
         val topY = LockscreenSceneRenderer.resolveNonOverlappingNotifTopPx(
             notifHeightPx = effectiveNotifH,
             maxBottomPx = maxBottom,
             density = density,
-            clockTopPx = clockTopPx,
-            clockBottomPx = anchorBottom,
-            dateTopPx = dateTopPx,
-            dateBottomPx = dateBottomPx,
-            isCollapsingStyle = isCollapsingNow
+            clockTopPx = clockRect?.top ?: CaveArtXposedModule.effectiveTopMarginPx.toFloat(),
+            clockBottomPx = clockRect?.bottom ?: CaveArtXposedModule.computeCurrentHeaderBottomPx(context),
+            dateTopPx = dateRect?.top ?: -1f,
+            dateBottomPx = dateRect?.bottom ?: -1f,
+            isCollapsingStyle = isCollapsingNow,
+            clockRect = clockRect,
+            dateRect = dateRect
         ).topY
-
-        val activeDateView = CaveArtXposedModule.activeDate
-        val dateAvoidRect = if (activeDateView != null && activeDateView.visibility == View.VISIBLE && dateTopPx >= 0f && dateBottomPx > dateTopPx) {
-            val dw = activeDateView.lastMeasuredW.coerceAtLeast(activeDateView.width.toFloat())
-            val dcx = (sw / 2f) + activeDateView.translationX
-            RectF(dcx - dw / 2f, dateTopPx, dcx + dw / 2f, dateBottomPx)
-        } else null
 
         getLocationOnScreen(screenPos)
         canvas.save()
@@ -1451,13 +1480,13 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             newGroupIds = newGroupIds,
             entryProgress = entryProgress,
             isNightMode = NotificationKitRenderer.isSystemNightMode(context),
-            clockAvoidRect = CaveArtXposedModule.activeClock?.lastRenderedBounds,
-            peekAlphaScale = if (isCollapsingNow && !style.collapsesClockWhenNotifsPresent && clockProgress < 0.72f) {
-                peekAlphaScale * ((clockProgress - 0.25f) / 0.47f).coerceIn(0f, 1f)
+            clockAvoidRect = clockRect,
+            peekAlphaScale = if (isCollapsingNow && !style.collapsesClockWhenNotifsPresent && clockProgress < 0.78f) {
+                peekAlphaScale * M3NotifPhysicsMath.windowedProgress(clockProgress, 0.22f, 0.78f)
             } else {
                 peekAlphaScale
             },
-            dateAvoidRect = dateAvoidRect
+            dateAvoidRect = dateRect
         )
 
         val peekVisible = !isDozingState && dozeAmount < 0.98f &&
@@ -1773,6 +1802,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
                 }
                 addUpdateListener { _, value, _ ->
                     peekProgress = (value / 100f).coerceIn(0f, 1f)
+                    CaveArtXposedModule.activeStage?.recomputeLayout()
                     invalidate()
                 }
                 addEndListener { _, _, _, _ ->
@@ -1811,6 +1841,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
                 }
                 addUpdateListener { _, value, _ ->
                     peekProgress = (value / 100f).coerceIn(0f, 1.06f)
+                    CaveArtXposedModule.activeStage?.recomputeLayout()
                     invalidate()
                 }
                 start()

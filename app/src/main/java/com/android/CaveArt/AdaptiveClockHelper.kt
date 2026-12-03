@@ -93,6 +93,95 @@ object AdaptiveClockHelper {
         return totalHoriz + (totalVert - totalHoriz) * layoutProgress.coerceIn(0f, 1f)
     }
 
+    fun measureStretchedHeightPx(
+        timeString: String,
+        startX: Float,
+        startY: Float,
+        hourSizePx: Float,
+        minSizePx: Float,
+        typeface: Typeface,
+        screenW: Float,
+        screenH: Float,
+        layoutProgress: Float,
+        collisionMap: FloatArray?,
+        density: Float,
+        strokeWidth: Float,
+        stretchProgress: Float = 1f,
+        maxStretchBottomPx: Float = screenH
+    ): Float {
+        val scratch = scratchpad.get() ?: ThreadScratchpad()
+        val paint = scratch.textPaint
+        paint.typeface = typeface
+
+        val colonIdx = timeString.indexOf(':')
+        val hours = if (colonIdx != -1) timeString.substring(0, colonIdx) else "00"
+        val mins = if (colonIdx != -1) timeString.substring(colonIdx + 1) else "00"
+        val hStr = hours.padStart(2, '0')
+        val mStr = mins.padStart(2, '0')
+
+        paint.textSize = hourSizePx
+        val wH0 = paint.measureText(hStr[0].toString())
+        val wH1 = paint.measureText(hStr[1].toString())
+        val wColon = if (colonIdx != -1) paint.measureText(":") else 0f
+
+        paint.textSize = minSizePx
+        val wM0 = paint.measureText(mStr[0].toString())
+        val wM1 = paint.measureText(mStr[1].toString())
+
+        fun getDropY(cx: Float, cw: Float, defaultH: Float): Float {
+            val normalY = startY + defaultH
+            if (collisionMap == null || collisionMap.isEmpty() || screenW <= 0f) return normalY
+
+            val idxLeft = ((cx / screenW) * 100f).toInt().coerceIn(0, 99)
+            val idxRight = (((cx + cw) / screenW) * 100f).toInt().coerceIn(0, 99)
+
+            var minHitY = Float.MAX_VALUE
+            for (i in idxLeft..idxRight) {
+                if (collisionMap[i] < minHitY) minHitY = collisionMap[i]
+            }
+
+            val padding = (14f * density) + ((strokeWidth * density) / 2f)
+            val exactSurfaceY = minHitY - padding
+            val safeScreenFloor = maxStretchBottomPx.coerceAtLeast(startY + defaultH)
+            val maxStretchLimit = minOf(startY + (defaultH * 2.8f), safeScreenFloor)
+            val minCharHeight = startY + (defaultH * 0.4f)
+
+            var finalY = exactSurfaceY
+            if (minHitY >= screenH * 0.98f) finalY = maxStretchLimit
+            val fullyStretchedY = finalY.coerceIn(minCharHeight, maxStretchLimit)
+            return normalY + (fullyStretchedY - normalY) * stretchProgress.coerceIn(0f, 1f)
+        }
+
+        var curX = startX
+        val h0X = curX; curX += wH0 + wH0 * 0.15f
+        val h1X = curX; curX += wH1 + (if (colonIdx != -1) wColon * 0.5f else wH1 * 0.15f)
+        if (colonIdx != -1) curX += wColon + wColon * 0.5f
+        val m0X = curX; curX += wM0 + wM0 * 0.15f
+        val m1X = curX
+
+        val horizBottom = maxOf(
+            getDropY(h0X, wH0, hourSizePx),
+            getDropY(h1X, wH1, hourSizePx),
+            getDropY(m0X, wM0, minSizePx),
+            getDropY(m1X, wM1, minSizePx),
+            startY + maxOf(hourSizePx, minSizePx)
+        )
+
+        val gapX = hourSizePx * 0.1f
+        val gapY = hourSizePx * 0.05f
+        val col0W = max(wH0, wM0)
+        val col1W = max(wH1, wM1)
+        val defaultTotalH = hourSizePx + minSizePx + gapY
+        val dropCol0 = getDropY(startX, col0W, defaultTotalH)
+        val dropCol1 = getDropY(startX + col0W + gapX, col1W, defaultTotalH)
+        val minVertH = startY + (hourSizePx * 0.8f) + gapY
+        val vertBottom = maxOf(dropCol0, dropCol1, minVertH)
+
+        val p = layoutProgress.coerceIn(0f, 1f)
+        val blendedBottom = horizBottom + (vertBottom - horizBottom) * p
+        return (blendedBottom - startY).coerceAtLeast(1f)
+    }
+
     fun buildPaths(
         timeString: String,
         startX: Float,

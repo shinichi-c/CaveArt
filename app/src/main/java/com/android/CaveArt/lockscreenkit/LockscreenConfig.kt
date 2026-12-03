@@ -174,7 +174,10 @@ data class ClockMeasureContext(
     val typeface: Typeface,
     val timeString: String,
     val dateString: String,
-    val notificationProgress: Float = 0f
+    val notificationProgress: Float = 0f,
+    val clockTopY: Float = 0f,
+    val safeBottomPx: Float = screenH,
+    val collisionMap: FloatArray? = null
 )
 
 data class ClockMeasureResult(

@@ -1707,6 +1707,7 @@ object NotificationKitRenderer {
         val cardH = measurePeekCardHeightPx(group, cardW, config, density)
         val gap = 10f * density
         val minTop = LockscreenLayoutSpec.COMPACT_DATE_TOP_DP * density
+        val obsPad = 6f * density
 
         val belowTop = anchorRowRect.bottom + gap
         val aboveTop = anchorRowRect.top - gap - cardH
@@ -1714,15 +1715,17 @@ object NotificationKitRenderer {
         val aboveRect = RectF(centerX - cardW / 2f, aboveTop, centerX + cardW / 2f, aboveTop + cardH)
 
         fun hitsObstacle(r: RectF): Boolean {
-            val pad = 6f * density
-            val expanded = RectF(r.left, r.top - pad, r.right, r.bottom + pad)
-            if (clockAvoidRect != null && !clockAvoidRect.isEmpty && RectF.intersects(expanded, clockAvoidRect)) return true
-            if (dateAvoidRect != null && !dateAvoidRect.isEmpty && RectF.intersects(expanded, dateAvoidRect)) return true
+            if (clockAvoidRect != null && !clockAvoidRect.isEmpty) {
+                if (r.bottom + obsPad > clockAvoidRect.top && r.top - obsPad < clockAvoidRect.bottom) return true
+            }
+            if (dateAvoidRect != null && !dateAvoidRect.isEmpty) {
+                if (r.bottom + obsPad > dateAvoidRect.top && r.top - obsPad < dateAvoidRect.bottom) return true
+            }
             return false
         }
 
-        val belowFits = (belowTop + cardH) <= maxBottomY
-        val aboveFits = aboveTop >= minTop
+        val belowFits = (belowTop + cardH) <= maxBottomY + 0.5f
+        val aboveFits = aboveTop >= minTop - 0.5f
         val belowClear = belowFits && !hitsObstacle(belowRect)
         val aboveClear = aboveFits && !hitsObstacle(aboveRect)
 
@@ -2139,7 +2142,7 @@ object NotificationKitRenderer {
                 expandedGroupId, collapsingGroupId -> expandProgress.coerceIn(0f, 1f)
                 else -> 0f
             }
-            val cardH = measureCardHeightPx(group, cardW, config, density, cardExpandP)
+            var cardH = measureCardHeightPx(group, cardW, config, density, cardExpandP)
 
             if (group.groupId == dismissingGroupId) {
                 cursorY += (cardH + cardGap) * dismissCollapseScale.coerceIn(0f, 1f)
@@ -2147,7 +2150,14 @@ object NotificationKitRenderer {
                 continue
             }
 
-            if (cursorY + cardH > maxBottomY - footerReserve) break
+            val availForCards = maxBottomY - footerReserve - cursorY
+            if (cursorY + cardH > maxBottomY - footerReserve) {
+                if (renderedCount == 0 && availForCards >= 74f * density) {
+                    cardH = availForCards
+                } else {
+                    break
+                }
+            }
 
             val isSwiping = group.groupId == swipingGroupId
             val dx = if (isSwiping) {

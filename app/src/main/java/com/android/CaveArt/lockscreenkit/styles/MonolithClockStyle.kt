@@ -285,7 +285,8 @@ class MonolithClockStyle : BaseClockStyle() {
         val inlineDateExtra = if (dateMode == "inline_pill" && p < 0.35f) {
             (40f * ctx.density) * (1f - (p / 0.35f))
         } else 0f
-        val totalH = (plan.minTopY + plan.visualRowHeight) + inlineDateExtra
+        val strokeOverhang = config.getFloat(id, "stroke", 3.5f) * ctx.density * 0.5f
+        val totalH = (plan.minTopY + plan.visualRowHeight) + inlineDateExtra + strokeOverhang
 
         return ClockMeasureResult(
             contentWidthPx = totalW.coerceAtLeast(ctx.screenW * 0.35f),
@@ -484,6 +485,8 @@ class MonolithClockStyle : BaseClockStyle() {
                 s.innerRimPaint.color = Color.argb(180, 255, 255, 255)
                 canvas.drawPath(s.minPath, s.innerRimPaint)
             }
+            val halfStroke = (baseStrokePx * (1f - 0.55f * p)) * 0.5f
+            s.minBounds.inset(-halfStroke, -halfStroke)
         }
 
         s.badgeBounds.setEmpty()

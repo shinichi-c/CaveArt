@@ -66,8 +66,10 @@ class EditorialSplitClockStyle : BaseClockStyle() {
     override fun measure(ctx: ClockMeasureContext, config: LockscreenConfig): ClockMeasureResult {
         val s = scratch.get()!!
         val styleScale = config.scale
+        val collapsedScale = kotlin.math.min(styleScale, 1.0f)
+        val effScale = styleScale + (collapsedScale - styleScale) * ctx.notificationProgress
         val shrink = 1f - (0.32f * ctx.notificationProgress)
-        val digitPx = 124f * ctx.density * styleScale * shrink
+        val digitPx = 124f * ctx.density * effScale * shrink
         val overlap = config.getFloat(id, "overlap", -0.14f)
         val align = config.getString(id, "align", "stagger")
         val rowStep = digitPx * (0.86f + overlap)
@@ -78,29 +80,35 @@ class EditorialSplitClockStyle : BaseClockStyle() {
         val mText = parts.getOrElse(1) { "41" }
         s.paint.typeface = ctx.typeface
         s.paint.textSize = digitPx
+        val capHeight = -s.paint.fontMetrics.ascent * 0.85f
         val staggerShift = if (align == "stagger") digitPx * 0.34f else 0f
-        val measuredW = max(s.paint.measureText(hText), s.paint.measureText(mText)) + staggerShift + (8f * ctx.density)
+        val strokePad = if (config.getBool(id, "outline_hours", true)) 3.5f * ctx.density else 0f
+        val measuredW = max(s.paint.measureText(hText), s.paint.measureText(mText)) + staggerShift + (8f * ctx.density) + strokePad
 
         val w = max(digitPx * 1.6f, measuredW)
-        val h = digitPx * 0.85f + rowStep + datePillTotalH
+        val h = capHeight + rowStep + datePillTotalH + strokePad
 
-        val collapsedDigitPx = 124f * ctx.density * styleScale * 0.68f
-        val collapsedH = collapsedDigitPx * (0.85f + (0.86f + overlap)) + (46f * ctx.density * 0.68f)
+        val collapsedDigitPx = 124f * ctx.density * collapsedScale * 0.68f
+        s.paint.textSize = collapsedDigitPx
+        val collapsedCap = -s.paint.fontMetrics.ascent * 0.85f
+        val collapsedH = collapsedCap + collapsedDigitPx * (0.86f + overlap) + (46f * ctx.density * 0.68f)
 
         return ClockMeasureResult(
             contentWidthPx = w,
             contentHeightPx = h,
-            topPadPx = 24f * ctx.density,
-            bottomPadPx = 32f * ctx.density,
-            notificationCollapsedHeightPx = max(84f * ctx.density * 1.4f, collapsedH)
+            topPadPx = 16f * ctx.density,
+            bottomPadPx = 24f * ctx.density,
+            notificationCollapsedHeightPx = max(84f * ctx.density * 1.25f, collapsedH)
         )
     }
 
     override fun render(canvas: Canvas, frame: ClockFrameContext, config: LockscreenConfig): ClockRenderResult {
         val s = scratch.get()!!
         val styleScale = config.scale
+        val collapsedScale = kotlin.math.min(styleScale, 1.0f)
+        val effScale = styleScale + (collapsedScale - styleScale) * frame.notificationProgress
         val shrink = 1f - (0.32f * frame.notificationProgress)
-        val digitPx = 124f * frame.density * styleScale * shrink
+        val digitPx = 124f * frame.density * effScale * shrink
         val overlap = config.getFloat(id, "overlap", -0.14f)
         val align = config.getString(id, "align", "stagger")
         val outlineHours = config.getBool(id, "outline_hours", true)
@@ -185,6 +193,10 @@ class EditorialSplitClockStyle : BaseClockStyle() {
         canvas.drawText(dateText, s.pillRect.centerX(), textY, s.datePaint)
 
         s.path.computeBounds(s.bounds, true)
+        if (outlineHours) {
+            val halfStroke = 1.75f * frame.density
+            s.bounds.inset(-halfStroke, -halfStroke)
+        }
         s.bounds.union(s.pillRect)
 
         return ClockRenderResult(

@@ -1,5 +1,6 @@
 package com.android.CaveArt.xposed
 
+import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.FloatValueHolder
 import androidx.dynamicanimation.animation.SpringAnimation
 import androidx.dynamicanimation.animation.SpringForce
@@ -371,43 +372,22 @@ class LockscreenEditorOverlay(context: Context) : FrameLayout(context) {
 
         val needsCollapse = if (!showNotifPreview) {
             false
-        } else if (st.collapsesClockWhenNotifsPresent) {
-            true
-        } else if (st == NotificationStyle.HIDDEN) {
-            false
         } else {
             val previewGroups = CaveArtNotifSystemBridge.activeGroups.ifEmpty { NotificationKitSampleProvider.getSamples() }
-            val sw = CaveArtXposedModule.screenW
-            val sh = CaveArtXposedModule.screenH
-            val style = ClockEngine.getStyle(editConfig.styleId)
-            val now = System.currentTimeMillis()
-            val is24 = android.text.format.DateFormat.is24HourFormat(context)
-            val timeStr = java.text.SimpleDateFormat(if (is24) "HH:mm" else "hh:mm", java.util.Locale.getDefault()).format(java.util.Date(now))
-            val dateStr = ClockTypefaceResolver.formatDate(now, editConfig.dateFormat)
-            val tf = ClockTypefaceResolver.resolve(context, editConfig.font)
-            val clockM = style.measure(ClockMeasureContext(context, sw, sh, density, tf, timeStr, dateStr), editConfig)
-            val clockTop = editConfig.clockY * density
-            val clockBottom = clockTop + clockM.contentHeightPx
-            val isExt = style.datePolicy(editConfig) == ClockDatePolicy.EXTERNAL_STANDARD && editConfig.atGlanceEnabled
-            val dateTop = if (isExt) editConfig.dateY * density else -1f
-            val dateBottom = if (isExt) {
-                val snap = AtAGlanceDataCollector.collect(context, editConfig, now)
-                dateTop + AtAGlanceRenderer.measure(editConfig, snap, density, LockscreenSceneRenderer.computeDateSizeSp(editConfig), sw).heightPx
-            } else -1f
-            LockscreenSceneRenderer.shouldCollapseClockForStyleAndBounds(
-                groups = previewGroups,
+            LockscreenLayoutSolver.solve(
+                context = context,
                 config = editConfig,
-                screenW = sw,
-                screenH = sh,
+                screenW = CaveArtXposedModule.screenW,
+                screenH = CaveArtXposedModule.screenH,
                 density = density,
-                clockTopPx = clockTop,
-                clockBottomPx = clockBottom,
-                dateTopPx = dateTop,
-                dateBottomPx = dateBottom,
+                statusBarPadPx = statusBarPadPx,
+                navBarPadPx = navBarPadPx,
+                groups = previewGroups,
+                peekGroupId = previewCanvasView.currentPeekGroupId(),
                 udfpsY = CaveArtXposedModule.cachedUdfpsY,
                 udfpsRadius = CaveArtXposedModule.cachedUdfpsRadius,
-                peekGroupId = previewCanvasView.currentPeekGroupId()
-            )
+                collisionMap = editCollisionMap
+            ).shouldCollapseClock
         }
         val target = if (needsCollapse) 100f else 0f
         notifPreviewSpring?.cancel()
@@ -523,12 +503,35 @@ class LockscreenEditorOverlay(context: Context) : FrameLayout(context) {
         startKeepAwake(); syncContinuousFrameLoop()
 
         previewCardFrame.alpha = 0f
-        previewCardFrame.scaleX = 1.06f
-        previewCardFrame.scaleY = 1.06f
+        previewCardFrame.scaleX = 1.05f
+        previewCardFrame.scaleY = 1.05f
         rootColumn.alpha = 0f
-        rootColumn.translationY = dpf(32f)
-        previewCardFrame.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(230L).setInterpolator(DecelerateInterpolator()).start()
-        rootColumn.animate().alpha(1f).translationY(0f).setDuration(250L).setInterpolator(DecelerateInterpolator()).start()
+        rootColumn.translationY = dpf(28f)
+        SpringAnimation(previewCardFrame, DynamicAnimation.SCALE_X, 1f).apply {
+            spring.stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
+            spring.dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING
+            start()
+        }
+        SpringAnimation(previewCardFrame, DynamicAnimation.SCALE_Y, 1f).apply {
+            spring.stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
+            spring.dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING
+            start()
+        }
+        SpringAnimation(previewCardFrame, DynamicAnimation.ALPHA, 1f).apply {
+            spring.stiffness = M3MotionTokens.DEFAULT_EFFECTS_STIFFNESS
+            spring.dampingRatio = M3MotionTokens.DEFAULT_EFFECTS_DAMPING
+            start()
+        }
+        SpringAnimation(rootColumn, DynamicAnimation.TRANSLATION_Y, 0f).apply {
+            spring.stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
+            spring.dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING
+            start()
+        }
+        SpringAnimation(rootColumn, DynamicAnimation.ALPHA, 1f).apply {
+            spring.stiffness = M3MotionTokens.DEFAULT_EFFECTS_STIFFNESS
+            spring.dampingRatio = M3MotionTokens.DEFAULT_EFFECTS_DAMPING
+            start()
+        }
         requestApplyInsets(); requestFocus()
     }
 
@@ -761,16 +764,35 @@ class LockscreenEditorOverlay(context: Context) : FrameLayout(context) {
                 showLayersSheet()
             }
         )
-        layersScrim.visibility = View.VISIBLE; layersScrim.alpha = 0f; layersSheetCard.translationY = dpf(140f)
-        layersScrim.animate().alpha(1f).setDuration(180L).start()
-        layersSheetCard.animate().translationY(0f).setDuration(240L).setInterpolator(DecelerateInterpolator()).start()
+        layersScrim.visibility = View.VISIBLE
+        layersScrim.alpha = 0f
+        layersSheetCard.translationY = dpf(140f)
+        SpringAnimation(layersScrim, DynamicAnimation.ALPHA, 1f).apply {
+            spring.stiffness = M3MotionTokens.DEFAULT_EFFECTS_STIFFNESS
+            spring.dampingRatio = M3MotionTokens.DEFAULT_EFFECTS_DAMPING
+            start()
+        }
+        SpringAnimation(layersSheetCard, DynamicAnimation.TRANSLATION_Y, 0f).apply {
+            spring.stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
+            spring.dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING
+            start()
+        }
     }
 
     private fun hideLayersSheet() {
         if (!isLayersSheetVisible) return
         isLayersSheetVisible = false
-        layersSheetCard.animate().translationY(dpf(140f)).setDuration(170L).start()
-        layersScrim.animate().alpha(0f).setDuration(170L).withEndAction { layersScrim.visibility = View.GONE }.start()
+        SpringAnimation(layersSheetCard, DynamicAnimation.TRANSLATION_Y, dpf(140f)).apply {
+            spring.stiffness = M3MotionTokens.FAST_SPATIAL_STIFFNESS
+            spring.dampingRatio = 0.90f
+            start()
+        }
+        SpringAnimation(layersScrim, DynamicAnimation.ALPHA, 0f).apply {
+            spring.stiffness = M3MotionTokens.FAST_EFFECTS_STIFFNESS
+            spring.dampingRatio = M3MotionTokens.FAST_EFFECTS_DAMPING
+            addEndListener { _, _, _, _ -> if (!isLayersSheetVisible) layersScrim.visibility = View.GONE }
+            start()
+        }
     }
 
     private fun onConfigMutated() {
