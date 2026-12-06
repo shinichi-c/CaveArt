@@ -2734,8 +2734,8 @@ object NotificationKitRenderer {
         val hasPic = !group.isRedacted && ((group.pictureBitmap ?: lead?.pictureBitmap)?.let { !it.isRecycled } == true)
         val hasProg = lead?.hasProgress == true
         val hasActions = config.notificationShowActions && lead != null && !lead.isRedacted && lead.actions.isNotEmpty()
-        val tabH = 48f * density
-        val neckGap = 5f * density
+        val tabH = 42f * density
+        val neckGap = -2.0f * density
         val bodyPadH = 18f * density
         val previewW = if (hasPic) (cardW * 0.35f).coerceIn(84f * density, 122f * density) + 12f * density else 0f
         val bodyMaxW = (cardW - bodyPadH * 2f - previewW).toInt().coerceAtLeast((100f * density).toInt())
@@ -2787,79 +2787,116 @@ object NotificationKitRenderer {
     ) {
         outPath.rewind()
         val pillR = (tabH * 0.5f).coerceAtLeast(8f)
-        val safeTabW = tabW.coerceIn(pillR * 2f + 16f, (cardRight - cardLeft - bodyCornerR - filletR * 0.5f).coerceAtLeast(pillR * 2f + 16f))
-        val tabRight = cardLeft + safeTabW
         val bodyTop = cardTop + tabH + neckGap
-        val yWaist = cardTop + tabH + neckGap * 0.5f
+        val bodyH = (cardBottom - bodyTop).coerceAtLeast(4f)
+        val totalW = (cardRight - cardLeft).coerceAtLeast(pillR * 2.2f)
 
-        val rb = bodyCornerR.coerceAtMost(min((cardRight - cardLeft) * 0.45f, (cardBottom - bodyTop) * 0.48f))
-        val leftCardR = (rb * 0.80f).coerceAtMost((cardBottom - bodyTop) * 0.46f)
-        val rf = filletR.coerceAtMost(max(8f, cardRight - tabRight - rb))
-        val lPinch = leftPinch.coerceIn(0f, safeTabW * 0.14f)
-        val rPinch = rightPinch.coerceIn(0f, safeTabW * 0.10f)
+        val rb = bodyCornerR.coerceAtMost(min(totalW * 0.45f, bodyH * 0.48f)).coerceAtLeast(4f)
+        val leftCardR = rb.coerceAtMost(max(pillR * 0.25f, bodyCornerR * 0.54f)).coerceAtLeast(4f)
 
-        val xLeftWaist = cardLeft + lPinch
-        val xRightWaist = tabRight - rPinch
-        val yRightWaist = cardTop + tabH + neckGap * 0.25f
+        val minRf = max(pillR * 0.05f, neckGap * 0.65f)
+        val maxRf = ((pillR + neckGap) * 0.58f).coerceAtLeast(minRf)
+        val rf = filletR.coerceIn(minRf, maxRf)
+
+        val maxTabW = (totalW - rb - rf - pillR * 0.08f).coerceAtLeast(pillR * 2.2f)
+        val safeTabW = tabW.coerceIn(pillR * 2.2f, maxTabW)
+        val tabRight = cardLeft + safeTabW
+
+        val pillLeftCx = cardLeft + pillR
+        val pillRightCx = tabRight - pillR
+        val pillCy = cardTop + pillR
         
-        outPath.moveTo(cardLeft, cardTop + pillR)
-        outPath.cubicTo(
-            cardLeft, cardTop + pillR * 0.45f,
-            cardLeft + pillR * 0.45f, cardTop,
-            cardLeft + pillR, cardTop
-        )
-        outPath.lineTo(tabRight - pillR, cardTop)
+        val rSum = pillR + rf
+        val dyRight = (pillR + neckGap - rf).coerceIn(0.5f, rSum - 0.1f)
+        val dxRight = kotlin.math.sqrt((rSum * rSum - dyRight * dyRight).coerceAtLeast(0f))
+        val cxFillet = (pillRightCx + dxRight).coerceAtMost(cardRight - rb)
+        val cyFillet = bodyTop - rf
+        val thetaDeg = Math.toDegrees(
+            kotlin.math.atan2(dyRight.toDouble(), (cxFillet - pillRightCx).toDouble())
+        ).toFloat().coerceIn(4f, 75f)
+
+        val arcRect = RectF()
         
-        outPath.cubicTo(
-            tabRight - pillR * 0.45f, cardTop,
-            tabRight, cardTop + pillR * 0.45f,
-            tabRight, cardTop + pillR
-        )
+        outPath.moveTo(pillLeftCx, cardTop)
+        outPath.lineTo(pillRightCx, cardTop)
         
-        val rightCtrlY = max(4f, (yRightWaist - (cardTop + pillR)) * 0.48f)
-        outPath.cubicTo(
-            tabRight, cardTop + pillR + rightCtrlY,
-            xRightWaist, yRightWaist - rightCtrlY * 0.65f,
-            xRightWaist, yRightWaist
-        )
-        outPath.cubicTo(
-            xRightWaist, bodyTop,
-            xRightWaist + rf * 0.42f, bodyTop,
-            xRightWaist + rf, bodyTop
-        )
+        arcRect.set(pillRightCx - pillR, pillCy - pillR, pillRightCx + pillR, pillCy + pillR)
+        outPath.arcTo(arcRect, -90f, 90f + thetaDeg, false)
+        
+        arcRect.set(cxFillet - rf, cyFillet - rf, cxFillet + rf, cyFillet + rf)
+        outPath.arcTo(arcRect, 180f + thetaDeg, -(90f + thetaDeg), false)
         
         outPath.lineTo(cardRight - rb, bodyTop)
-        outPath.cubicTo(
-            cardRight - rb * 0.45f, bodyTop,
-            cardRight, bodyTop + rb * 0.45f,
-            cardRight, bodyTop + rb
-        )
+        arcRect.set(cardRight - 2f * rb, bodyTop, cardRight, bodyTop + 2f * rb)
+        outPath.arcTo(arcRect, -90f, 90f, false)
+        
         outPath.lineTo(cardRight, cardBottom - rb)
-        outPath.cubicTo(
-            cardRight, cardBottom - rb * 0.45f,
-            cardRight - rb * 0.45f, cardBottom,
-            cardRight - rb, cardBottom
-        )
+        arcRect.set(cardRight - 2f * rb, cardBottom - 2f * rb, cardRight, cardBottom)
+        outPath.arcTo(arcRect, 0f, 90f, false)
+        
         outPath.lineTo(cardLeft + rb, cardBottom)
-        outPath.cubicTo(
-            cardLeft + rb * 0.45f, cardBottom,
-            cardLeft, cardBottom - rb * 0.45f,
-            cardLeft, cardBottom - rb
-        )
+        arcRect.set(cardLeft, cardBottom - 2f * rb, cardLeft + 2f * rb, cardBottom)
+        outPath.arcTo(arcRect, 90f, 90f, false)
         
         outPath.lineTo(cardLeft, bodyTop + leftCardR)
-        val leftBotCtrlY = max(4f, (bodyTop + leftCardR - yWaist) * 0.42f)
-        val leftTopCtrlY = max(4f, (yWaist - (cardTop + pillR)) * 0.42f)
-        outPath.cubicTo(
-            cardLeft, bodyTop + leftCardR - leftBotCtrlY,
-            xLeftWaist, yWaist + leftBotCtrlY * 0.55f,
-            xLeftWaist, yWaist
-        )
-        outPath.cubicTo(
-            xLeftWaist, yWaist - leftTopCtrlY * 0.55f,
-            cardLeft, cardTop + pillR + leftTopCtrlY,
-            cardLeft, cardTop + pillR
-        )
+        
+        val cardLeftCx = cardLeft + leftCardR
+        val cardLeftCy = bodyTop + leftCardR
+        val dyCenters = cardLeftCy - pillCy
+        var effPinch = leftPinch.coerceIn(0f, min(pillR, leftCardR) * 0.45f)
+
+        var rw = 0f
+        var wx = cardLeft
+        var wy = pillCy + dyCenters * 0.5f
+        var validWaist = false
+
+        if (effPinch >= pillR * 0.02f) {
+            for (attempt in 0..4) {
+                val aVal = 2f * pillR - effPinch
+                val bVal = 2f * leftCardR - effPinch
+                val sVal = dyCenters / kotlin.math.sqrt(effPinch)
+                val minS = (kotlin.math.sqrt(aVal) + kotlin.math.sqrt(bVal)) * 1.02f
+                if (sVal > minS) {
+                    val delta = aVal - bVal
+                    val sqrtU = (sVal * sVal - delta) / (2f * sVal)
+                    val uVal = sqrtU * sqrtU
+                    rw = ((uVal - bVal) * 0.5f).coerceIn(pillR * 0.08f, pillR * 80f)
+                    wx = cardLeft + effPinch - rw
+                    wy = pillCy + kotlin.math.sqrt((effPinch * (aVal + 2f * rw)).coerceAtLeast(0f))
+                    validWaist = true
+                    break
+                }
+                effPinch *= 0.72f
+            }
+        }
+
+        if (validWaist) {
+            val alphaRaw = Math.toDegrees(
+                kotlin.math.atan2((wy - cardLeftCy).toDouble(), (wx - cardLeftCx).toDouble())
+            ).toFloat()
+            val alphaPos = if (alphaRaw < 0f) alphaRaw + 360f else alphaRaw
+            val sweepCardTL = (alphaPos - 180f).coerceIn(0.5f, 89f)
+            arcRect.set(cardLeftCx - leftCardR, cardLeftCy - leftCardR, cardLeftCx + leftCardR, cardLeftCy + leftCardR)
+            outPath.arcTo(arcRect, 180f, sweepCardTL, false)
+
+            val startWaist = alphaPos - 180f
+            val gammaDeg = Math.toDegrees(
+                kotlin.math.atan2((pillCy - wy).toDouble(), (pillLeftCx - wx).toDouble())
+            ).toFloat()
+            val sweepWaist = (gammaDeg - startWaist).coerceIn(-170f, -0.5f)
+            arcRect.set(wx - rw, wy - rw, wx + rw, wy + rw)
+            outPath.arcTo(arcRect, startWaist, sweepWaist, false)
+
+            val startPillTL = 180f + gammaDeg
+            val sweepPillTL = (270f - startPillTL).coerceIn(1f, 179f)
+            arcRect.set(pillLeftCx - pillR, pillCy - pillR, pillLeftCx + pillR, pillCy + pillR)
+            outPath.arcTo(arcRect, startPillTL, sweepPillTL, false)
+        } else {
+            outPath.lineTo(cardLeft, pillCy)
+            arcRect.set(pillLeftCx - pillR, pillCy - pillR, pillLeftCx + pillR, pillCy + pillR)
+            outPath.arcTo(arcRect, 180f, 90f, false)
+        }
+
         outPath.close()
     }
 
@@ -3261,14 +3298,14 @@ object NotificationKitRenderer {
         fluidTitlePaint.textSize = 14.2f * density
         metaPaint.textSize = 11.2f * density
         val tabTextW = max(fluidTitlePaint.measureText(headerTitle), metaPaint.measureText(metaText))
-        val headerPillW = padStart + iconDia + 10f * density + tabTextW + padEnd
-        val targetTabW = max(headerPillW, min(basePillW, maxRowW * 0.60f))
-            .coerceIn(138f * density, maxRowW * 0.62f)
+        val headerPillW = 5f * density + 32f * density + 9.5f * density + tabTextW + 20f * density
+        val targetTabW = headerPillW.coerceIn(104f * density, maxRowW * 0.62f)
 
         val curW = basePillW + (maxRowW - basePillW) * pMorph
         val curTabW = basePillW + (targetTabW - basePillW) * pMorph
-        val tabH = 48f * density
         val shapeT = M3NotifPhysicsMath.windowedProgress(pMorph, 0.04f, 0.90f)
+        val tabH = 48f * density - (6f * density * shapeT)
+        val neckGap = -2.0f * density * shapeT
         val extraBodyH = (pillH - 48f * density).coerceAtLeast(0f)
 
         val pillLeft = columnLeft
@@ -3297,11 +3334,11 @@ object NotificationKitRenderer {
                 cardBottom = cardRect.bottom,
                 tabW = curTabW,
                 tabH = tabH,
-                neckGap = 5f * density * shapeT,
-                leftPinch = 8f * density * shapeT,
-                rightPinch = 5f * density * shapeT,
-                bodyCornerR = 28f * density,
-                filletR = 20f * density * shapeT
+                neckGap = neckGap,
+                leftPinch = 4.0f * density * shapeT,
+                rightPinch = 4.0f * density * shapeT,
+                bodyCornerR = 26f * density,
+                filletR = 3.6f * density * shapeT
             )
         }
 
@@ -3364,7 +3401,7 @@ object NotificationKitRenderer {
                 cardRect = cardRect,
                 tabW = curTabW,
                 tabH = tabH,
-                neckGap = 5f * density * shapeT,
+                neckGap = neckGap,
                 density = density,
                 nowMillis = nowMillis,
                 palette = palette,
@@ -3404,7 +3441,7 @@ object NotificationKitRenderer {
         canvas.restore()
         if (dx == 0f) {
             if (shapeT >= 0.05f && extraBodyH >= 10f * density) {
-                val nGap = 5f * density * shapeT
+                val nGap = neckGap
                 val tabHit = RectF(cardRect.left, cardRect.top, cardRect.left + curTabW, cardRect.top + tabH + nGap)
                 val bodyHit = RectF(cardRect.left, cardRect.top + tabH + nGap, cardRect.right, cardRect.bottom)
                 targets.add(NotificationHitTarget(NotificationHitKind.GROUP_CARD, tabHit, groupId = group.groupId))
@@ -3436,7 +3473,7 @@ object NotificationKitRenderer {
         val headerTitle = cleanDisplayText(group.appName).ifBlank { group.appName }
         val timeStr = lead?.let { formatChronometerText(it, nowMillis) } ?: formatClockTime(group.latestPostTimeMs)
         
-        val badgeSz = 36f * density
+        val badgeSz = (tabH - 10f * density).coerceIn(30f * density, 36f * density)
         val tabPad = (tabH - badgeSz) * 0.5f
         val badgeCx = cardRect.left + tabPad + badgeSz / 2f
         val badgeCy = cardRect.top + tabH / 2f
@@ -3466,14 +3503,14 @@ object NotificationKitRenderer {
             canvas.drawText(mono, badgeCx, my, badgeTextPaint)
         }
 
-        val tabTextLeft = cardRect.left + tabPad + badgeSz + 10f * density
-        val tabTextMaxW = (cardRect.left + tabW - 18f * density - tabTextLeft).coerceAtLeast(36f * density)
+        val tabTextLeft = cardRect.left + tabPad + badgeSz + 9.5f * density
+        val tabTextMaxW = (cardRect.left + tabW - 16f * density - tabTextLeft).coerceAtLeast(36f * density)
         metaPaint.textSize = 11.2f * density
         metaPaint.color = scaleAlpha(if (lead?.usesChronometer == true) palette.accentColor else palette.mutedInk, effAlpha)
-        canvas.drawText(timeStr, tabTextLeft, cardRect.top + 19f * density, metaPaint)
+        canvas.drawText(timeStr, tabTextLeft, badgeCy - 4.0f * density, metaPaint)
         fluidTitlePaint.textSize = 14.2f * density
         fluidTitlePaint.color = scaleAlpha(palette.primaryInk, effAlpha)
-        canvas.drawText(TextUtils.ellipsize(headerTitle, fluidTitlePaint, tabTextMaxW, TextUtils.TruncateAt.END).toString(), tabTextLeft, cardRect.top + 36.5f * density, fluidTitlePaint)
+        canvas.drawText(TextUtils.ellipsize(headerTitle, fluidTitlePaint, tabTextMaxW, TextUtils.TruncateAt.END).toString(), tabTextLeft, badgeCy + 12.0f * density, fluidTitlePaint)
 
         val bodyTop = cardRect.top + tabH + neckGap
         val bodyPadH = 18f * density
@@ -3857,16 +3894,16 @@ object NotificationKitRenderer {
         if (totalBounds.isEmpty) totalBounds.set(cardRect) else totalBounds.union(cardRect)
 
         val lead = group.items.firstOrNull()
-        val tabH = 48f * density
-        val neckGap = 5f * density
+        val tabH = 42f * density
+        val neckGap = -2.0f * density
         val headerTitle = cleanDisplayText(group.appName).ifBlank { group.appName }
         val timeStr = lead?.let { formatChronometerText(it, nowMillis) } ?: formatClockTime(group.latestPostTimeMs)
-        
+
         fluidTitlePaint.textSize = 14.2f * density
         metaPaint.textSize = 11.2f * density
         val tabTextW = max(fluidTitlePaint.measureText(headerTitle), metaPaint.measureText(timeStr))
-        val tabW = (6f * density + 36f * density + 10f * density + tabTextW + 22f * density)
-            .coerceIn(138f * density, cardW * 0.62f)
+        val tabW = (5f * density + 32f * density + 9.5f * density + tabTextW + 20f * density)
+            .coerceIn(104f * density, cardW * 0.62f)
 
         val isPressed = pressedTarget?.kind == NotificationHitKind.GROUP_CARD && pressedTarget.groupId == group.groupId
         val totalScale = entryScale * (1f - 0.025f * swipeFrac) * (if (isPressed) pressScale else 1f)
@@ -3881,10 +3918,10 @@ object NotificationKitRenderer {
             tabW = tabW,
             tabH = tabH,
             neckGap = neckGap,
-            leftPinch = 8f * density,
-            rightPinch = 5f * density,
-            bodyCornerR = 28f * density,
-            filletR = 20f * density
+            leftPinch = 4.0f * density,
+            rightPinch = 4.0f * density,
+            bodyCornerR = 26f * density,
+            filletR = 3.6f * density
         )
 
         canvas.save()
