@@ -139,17 +139,20 @@ fun ClockStudioPreviewCard(
             dateString = dateText.ifEmpty { "Wednesday, 14 October" }
         )
     }
-    val needsPreviewCollapse = remember(
+    val targetNotifProgress = remember(
         showNotificationPreview,
         state.lockscreenConfig,
         previewNotifGroups,
         previewPeekGroupId,
+        previewExpandedGroupId,
+        previewCollapsingGroupId,
+        animatedExpandProgress,
         glanceSnapshot,
         timeString,
         customTypeface,
         collisionMapArray
     ) {
-        if (!showNotificationPreview || previewNotifGroups.isNullOrEmpty()) return@remember false
+        if (!showNotificationPreview || previewNotifGroups.isNullOrEmpty()) return@remember 0f
         LockscreenLayoutSolver.solve(
             context = context,
             config = state.lockscreenConfig,
@@ -162,12 +165,13 @@ fun ClockStudioPreviewCard(
             snapshot = glanceSnapshot,
             groups = previewNotifGroups,
             peekGroupId = previewPeekGroupId,
+            expandedGroupId = previewExpandedGroupId ?: previewCollapsingGroupId,
+            expandProgress = animatedExpandProgress,
             udfpsY = state.udfpsY.floatValue,
             udfpsRadius = state.udfpsRadius.floatValue,
             collisionMap = collisionMapArray
-        ).shouldCollapseClock
+        ).targetCollapseProgress
     }
-    val targetNotifProgress = if (needsPreviewCollapse) 1f else 0f
     val animatedNotifProgress by animateFloatAsState(
         targetValue = targetNotifProgress,
         animationSpec = spring(
@@ -219,7 +223,7 @@ fun ClockStudioPreviewCard(
         state.lockscreenConfig.styleId,
         state.lockscreenConfig.scale,
         state.lockscreenConfig.styleFloats,
-        state.lockscreenConfig.styleStrings,
+        state.lockscreenConfig,
         state.dateSize.floatValue,
         glanceSnapshot,
         timeString,
@@ -453,7 +457,9 @@ fun ClockStudioPreviewCard(
                                     hit?.kind == NotificationHitKind.ICON_PEEK && hit.groupId != null -> {
                                     previewPeekGroupId = if (previewPeekGroupId == hit.groupId) null else hit.groupId
                                 }
-                                curStyle == NotificationStyle.GROUPED_CARDS &&
+                                (curStyle == NotificationStyle.GROUPED_CARDS ||
+                                    curStyle == NotificationStyle.CAPSULE_PILLS ||
+                                    curStyle == NotificationStyle.FLUID_STEPPED) &&
                                     (hit?.kind == NotificationHitKind.GROUP_CARD || hit?.kind == NotificationHitKind.MESSAGE_ROW) &&
                                     hit.groupId != null -> {
                                     val grp = latestNotifGroups?.firstOrNull { it.groupId == hit.groupId }
@@ -472,8 +478,19 @@ fun ClockStudioPreviewCard(
                                 else -> onNotificationsClick()
                             }
                         }
-                        "DATE" -> onDateClick()
-                        else -> onClockClick()
+                        "DATE" -> {
+                            previewExpandedGroupId?.let { previewCollapsingGroupId = it; previewExpandedGroupId = null }
+                            previewPeekGroupId = null
+                            onDateClick()
+                        }
+                        else -> {
+                            if (previewExpandedGroupId != null || previewPeekGroupId != null) {
+                                previewExpandedGroupId?.let { previewCollapsingGroupId = it; previewExpandedGroupId = null }
+                                previewPeekGroupId = null
+                            } else {
+                                onClockClick()
+                            }
+                        }
                     }
                 }
 

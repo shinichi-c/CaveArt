@@ -720,6 +720,8 @@ internal object LockscreenOverlayPanels {
         }
 
         val showSurface = currentNotifStyle == NotificationStyle.GROUPED_CARDS ||
+            currentNotifStyle == NotificationStyle.CAPSULE_PILLS ||
+            currentNotifStyle == NotificationStyle.FLUID_STEPPED ||
             currentNotifStyle == NotificationStyle.FROSTED_PILL ||
             (currentNotifStyle == NotificationStyle.ICONS_ONLY && notifConfig.notificationIconsBackdrop)
         if (showSurface) {
@@ -746,7 +748,10 @@ internal object LockscreenOverlayPanels {
             }
         }
 
-        if (currentNotifStyle == NotificationStyle.GROUPED_CARDS) {
+        if (currentNotifStyle == NotificationStyle.GROUPED_CARDS ||
+            currentNotifStyle == NotificationStyle.CAPSULE_PILLS ||
+            currentNotifStyle == NotificationStyle.FLUID_STEPPED
+        ) {
             addChipBar(6f) { row ->
                 (1..5).forEach { count ->
                     row.addView(

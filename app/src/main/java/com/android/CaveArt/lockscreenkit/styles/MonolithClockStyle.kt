@@ -198,8 +198,9 @@ class MonolithClockStyle : BaseClockStyle() {
         val collapsedDigitPx = 88f * density
         val collapsedScaleX = 0.88f
 
+        val horizP = ((p - 0.72f) / 0.28f).coerceIn(0f, 1f)
         val curDigitPx = posterDigitPx + (collapsedDigitPx - posterDigitPx) * p
-        val curScaleX = posterScaleX + (collapsedScaleX - posterScaleX) * p
+        val curScaleX = posterScaleX + (collapsedScaleX - posterScaleX) * horizP
 
         s.glyphPaint.typeface = tf
         s.glyphPaint.textSize = curDigitPx
@@ -213,11 +214,15 @@ class MonolithClockStyle : BaseClockStyle() {
             "split" -> screenW * 0.11f
             else -> 0f
         }
+        
+        val safeRowGap = if (p > 0.02f) {
+            max(rowGapRatio, 0.04f * (p / 0.45f).coerceIn(0f, 1f))
+        } else rowGapRatio
 
         val posterHourCX = clockCenterX - posterHorizOffset
         val posterMinCX = clockCenterX + posterHorizOffset
         val posterHourTopY = clockTopY
-        val posterMinTopY = clockTopY + visualInkH * (1f + rowGapRatio)
+        val posterMinTopY = clockTopY + visualInkH * (1f + safeRowGap)
 
         val wH = s.glyphPaint.measureText(hText)
         val wColon = s.glyphPaint.measureText(":")
@@ -232,10 +237,10 @@ class MonolithClockStyle : BaseClockStyle() {
         return LayoutPlan(
             digitSizePx = curDigitPx,
             textScaleX = curScaleX,
-            hourCenterX = posterHourCX + (horizHourCX - posterHourCX) * p,
+            hourCenterX = posterHourCX + (horizHourCX - posterHourCX) * horizP,
             hourTopY = posterHourTopY,
-            minCenterX = posterMinCX + (horizMinCX - posterMinCX) * p,
-            minTopY = posterMinTopY + (clockTopY - posterMinTopY) * p,
+            minCenterX = posterMinCX + (horizMinCX - posterMinCX) * horizP,
+            minTopY = posterMinTopY + (clockTopY - posterMinTopY) * horizP,
             colonCenterX = horizColonCX,
             colonTopY = clockTopY + (visualInkH * 0.14f),
             visualRowHeight = visualInkH
@@ -269,17 +274,18 @@ class MonolithClockStyle : BaseClockStyle() {
         val wH = s.glyphPaint.measureText(hText)
         val wM = s.glyphPaint.measureText(mText)
         val p = ctx.notificationProgress.coerceIn(0f, 1f)
+        val horizP = ((p - 0.72f) / 0.28f).coerceIn(0f, 1f)
         val layoutMode = config.getString(id, "layout_mode", "center")
         val offsetSpread = when (layoutMode) {
             "offset" -> ctx.screenW * 0.11f
             "split" -> ctx.screenW * 0.22f
             else -> 0f
-        } * (1f - p)
+        } * (1f - horizP)
 
         val posterW = max(wH, wM) + offsetSpread
         val horizW = wH + s.glyphPaint.measureText(":") + wM
         val strokePad = config.getFloat(id, "stroke", 3.5f) * ctx.density * 2f
-        val totalW = (posterW + (horizW - posterW) * p) + strokePad
+        val totalW = (posterW + (horizW - posterW) * horizP) + strokePad
 
         val dateMode = config.getString(id, "date_mode", "inline_pill")
         val inlineDateExtra = if (dateMode == "inline_pill" && p < 0.35f) {
@@ -399,8 +405,8 @@ class MonolithClockStyle : BaseClockStyle() {
     ) {
         val p = frame.notificationProgress.coerceIn(0f, 1f)
 
-        if (p > 0.18f) {
-            val colonAlpha = (((p - 0.18f) / 0.82f) * 255f).toInt().coerceIn(0, 255)
+        if (p > 0.82f) {
+            val colonAlpha = (((p - 0.82f) / 0.18f) * 255f).toInt().coerceIn(0, 255)
             buildCleanGlyphPath(
                 paint = s.glyphPaint,
                 text = ":",

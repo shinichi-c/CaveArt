@@ -66,6 +66,8 @@ fun EditorNotificationsPanel(
                                 NotificationStyle.ICONS_ONLY -> "Compact app icons — keeps full-size depth clock"
                                 NotificationStyle.FROSTED_PILL -> "Single frosted summary pill — keeps full-size clock"
                                 NotificationStyle.GROUPED_CARDS -> "Per-app frosted cards — collapses clock when active"
+                                NotificationStyle.CAPSULE_PILLS -> "Floating frosted capsules with circular quick actions"
+                                NotificationStyle.FLUID_STEPPED -> "Stepped glass lead card & fluid capsules"
                                 NotificationStyle.HIDDEN -> "Hide notifications on lockscreen (shade still works)"
                             },
                             style = MaterialTheme.typography.bodySmall,
@@ -109,6 +111,8 @@ fun EditorNotificationsPanel(
 
             AnimatedVisibility(
                 visible = currentStyle == NotificationStyle.GROUPED_CARDS ||
+                    currentStyle == NotificationStyle.CAPSULE_PILLS ||
+                    currentStyle == NotificationStyle.FLUID_STEPPED ||
                     currentStyle == NotificationStyle.FROSTED_PILL ||
                     (currentStyle == NotificationStyle.ICONS_ONLY && state.lockscreenConfig.notificationIconsBackdrop)
             ) {
@@ -160,7 +164,11 @@ fun EditorNotificationsPanel(
                 }
             }
 
-            AnimatedVisibility(visible = currentStyle == NotificationStyle.GROUPED_CARDS) {
+            AnimatedVisibility(
+                visible = currentStyle == NotificationStyle.GROUPED_CARDS ||
+                    currentStyle == NotificationStyle.CAPSULE_PILLS ||
+                    currentStyle == NotificationStyle.FLUID_STEPPED
+            ) {
                 StaggeredRow(3) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -409,8 +409,9 @@ object AdaptiveClockHelper {
 
         val colonX = lerp(colonXHoriz, colonXVert)
         val colonY = lerp(colonYHoriz, colonYVert)
-        val colonSY = lerp(1f, 0f)
-        val colonSX = lerp(1f, 0f)
+        val colonVisible = ((0.12f - p) / 0.12f).coerceIn(0f, 1f)
+        val colonSY = colonVisible
+        val colonSX = colonVisible
 
         fun appendPath(charStr: String, sizePx: Float, tX: Float, tY: Float, sX: Float, sY: Float, targetPath: Path) {
             if (sX <= 0f || sY <= 0f) return

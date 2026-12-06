@@ -309,6 +309,7 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
     var onPeekChanged: () -> Unit = {}
 
     fun currentPeekGroupId(): String? = previewPeekGroupId
+    fun currentExpandedGroupId(): String? = previewExpandedGroupId
 
     private val clockBounds = RectF()
     private var lastSceneResult: LockscreenSceneDrawResult? = null
@@ -516,8 +517,14 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
                     val snapClockX = if (abs(cfg.clockX) < snapThresholdDp) 0f else cfg.clockX
                     val snapDateX = if (!cfg.dateAttached && abs(cfg.dateX) < snapThresholdDp) 0f else cfg.dateX
                     onConfigChanged(clamp(cfg.copy(clockX = snapClockX, dateX = snapDateX), resolveOverlap = true))
-                } else if (dragMode != "NOTIFS" && !isClockFocused()) {
-                    onTapClockFocus()
+                } else if (dragMode != "NOTIFS") {
+                    if (previewExpandedGroupId != null) {
+                        togglePreviewExpand(previewExpandedGroupId!!)
+                    } else if (previewPeekGroupId != null) {
+                        animatePreviewPeek(null)
+                    } else if (!isClockFocused()) {
+                        onTapClockFocus()
+                    }
                 }
                 isCardDragging = false
                 isSnappedCenter = false
@@ -541,7 +548,9 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
         ) {
             performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
             animatePreviewPeek(if (previewPeekGroupId == hit.groupId) null else hit.groupId)
-        } else if (style == NotificationStyle.GROUPED_CARDS &&
+        } else if ((style == NotificationStyle.GROUPED_CARDS ||
+                style == NotificationStyle.CAPSULE_PILLS ||
+                style == NotificationStyle.FLUID_STEPPED) &&
             (hit.kind == NotificationHitKind.GROUP_CARD || hit.kind == NotificationHitKind.MESSAGE_ROW) &&
             hit.groupId != null
         ) {
@@ -558,6 +567,7 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
         if (previewExpandedGroupId == groupId) {
             previewCollapsingGroupId = groupId
             previewExpandedGroupId = null
+            onPeekChanged()
             previewExpandHolder.value = previewExpandProgress * 100f
             previewExpandSpring = SpringAnimation(previewExpandHolder).apply {
                 spring = SpringForce(0f).apply {
@@ -578,6 +588,7 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
         } else {
             previewCollapsingGroupId = null
             previewExpandedGroupId = groupId
+            onPeekChanged()
             val startP = if (previewExpandProgress > 0.01f) 0f else previewExpandProgress
             previewExpandHolder.value = startP * 100f
             previewExpandSpring = SpringAnimation(previewExpandHolder).apply {

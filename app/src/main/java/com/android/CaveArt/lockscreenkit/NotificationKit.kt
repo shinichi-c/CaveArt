@@ -27,7 +27,9 @@ enum class NotificationStyle(
     ICONS_ONLY(1, "Icons Only", hidesStockNsslOnKeyguard = true, collapsesClockWhenNotifsPresent = false),
     FROSTED_PILL(2, "Compact Pill", hidesStockNsslOnKeyguard = true, collapsesClockWhenNotifsPresent = false),
     GROUPED_CARDS(3, "Grouped Cards", hidesStockNsslOnKeyguard = true, collapsesClockWhenNotifsPresent = true),
-    HIDDEN(4, "Hidden", hidesStockNsslOnKeyguard = true, collapsesClockWhenNotifsPresent = false);
+    HIDDEN(4, "Hidden", hidesStockNsslOnKeyguard = true, collapsesClockWhenNotifsPresent = false),
+    CAPSULE_PILLS(5, "Fluid Pills", hidesStockNsslOnKeyguard = true, collapsesClockWhenNotifsPresent = true),
+    FLUID_STEPPED(6, "Stepped Glass", hidesStockNsslOnKeyguard = true, collapsesClockWhenNotifsPresent = true);
 
     companion object {
         fun fromId(id: Int): NotificationStyle =
@@ -431,6 +433,10 @@ object NotificationKitRenderer {
     private val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
     }
+    private val fluidTitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        letterSpacing = -0.015f
+    }
     private val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.create("sans-serif", Typeface.NORMAL)
     }
@@ -570,85 +576,103 @@ object NotificationKitRenderer {
         } else {
             scaleAlpha(AtAGlanceColorResolver.DARK_INK_COLOR, alphaFrac)
         }
-        val seed = resolveMonetSeedColor(config, fallbackColors, wallpaperBitmap)
+        val seed = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 && fallbackColors != null ->
+                try { fallbackColors.primaryColor.toArgb() } catch (_: Throwable) { resolveMonetSeedColor(config, fallbackColors, wallpaperBitmap) }
+            else -> resolveMonetSeedColor(config, fallbackColors, wallpaperBitmap)
+        }
+        val hsv = FloatArray(3)
+        Color.colorToHSV(seed, hsv)
+        val hue = hsv[0]
+        val sat = hsv[1].coerceIn(0.16f, 0.56f)
 
         return when (surfaceMode) {
             NotificationSurfaceMode.FROSTED_GLASS -> {
                 if (isNightMode) {
-                    val baseA = if (hasBackdropBitmap) 0.42f else 0.72f
+                    val baseA = if (hasBackdropBitmap) 0.36f else 0.62f
+                    val tintR = (Color.red(seed) * 0.16f + 16f).roundToInt().coerceIn(12, 46)
+                    val tintG = (Color.green(seed) * 0.16f + 16f).roundToInt().coerceIn(12, 46)
+                    val tintB = (Color.blue(seed) * 0.20f + 26f).roundToInt().coerceIn(18, 58)
                     ResolvedPalette(
                         isLightWallpaper = false,
                         isLightBackdrop = isLightWallpaper,
                         frostActive = hasBackdropBitmap,
-                        surfaceColor = Color.argb((alphaInt * baseA).roundToInt(), 16, 18, 24),
+                        surfaceColor = Color.argb((alphaInt * baseA).roundToInt(), tintR, tintG, tintB),
                         lipColor = Color.TRANSPARENT,
-                        borderColor = Color.argb((alphaInt * 0.24f).roundToInt(), 255, 255, 255),
+                        borderColor = Color.argb((alphaInt * 0.34f).roundToInt(), 255, 255, 255),
                         primaryInk = Color.argb(alphaInt, 255, 255, 255),
-                        secondaryInk = Color.argb((alphaInt * 0.85f).roundToInt(), 230, 235, 244),
-                        mutedInk = Color.argb((alphaInt * 0.64f).roundToInt(), 196, 204, 218),
-                        badgeBg = Color.argb((alphaInt * 0.17f).roundToInt(), 255, 255, 255),
-                        dividerColor = Color.argb((alphaInt * 0.12f).roundToInt(), 255, 255, 255),
-                        shadowColor = Color.argb((alphaInt * 0.18f).roundToInt(), 0, 0, 0),
-                        accentColor = Color.argb(alphaInt, 168, 208, 255),
+                        secondaryInk = Color.argb((alphaInt * 0.84f).roundToInt(), 234, 238, 248),
+                        mutedInk = Color.argb((alphaInt * 0.68f).roundToInt(), 208, 216, 232),
+                        badgeBg = Color.argb((alphaInt * 0.18f).roundToInt(), 255, 255, 255),
+                        dividerColor = Color.argb((alphaInt * 0.13f).roundToInt(), 255, 255, 255),
+                        shadowColor = Color.argb((alphaInt * 0.14f).roundToInt(), 0, 0, 0),
+                        accentColor = Color.argb(alphaInt, 186, 218, 255),
                         glyphInk = bareGlyphInk,
-                        glowColor = if (!hasBackdropBitmap) seed else 0
+                        glowColor = seed
                     )
                 } else {
-                    val baseA = if (hasBackdropBitmap) 0.56f else 0.86f
+                    val baseA = if (hasBackdropBitmap) 0.56f else 0.78f
+                    val surfR = (245 + (Color.red(seed) - 245) * 0.12f).roundToInt().coerceIn(222, 255)
+                    val surfG = (244 + (Color.green(seed) - 244) * 0.12f).roundToInt().coerceIn(222, 255)
+                    val surfB = (252 + (Color.blue(seed) - 252) * 0.12f).roundToInt().coerceIn(228, 255)
+                    val ink = Color.HSVToColor(alphaInt, floatArrayOf(hue, (sat * 0.62f).coerceIn(0.18f, 0.42f), 0.17f))
+                    val secInk = Color.HSVToColor((alphaInt * 0.74f).roundToInt(), floatArrayOf(hue, (sat * 0.44f).coerceIn(0.10f, 0.32f), 0.27f))
+                    val mutInk = Color.HSVToColor((alphaInt * 0.56f).roundToInt(), floatArrayOf(hue, (sat * 0.34f).coerceIn(0.08f, 0.26f), 0.35f))
+                    val accent = Color.HSVToColor(alphaInt, floatArrayOf(hue, sat.coerceIn(0.36f, 0.68f), 0.54f))
                     ResolvedPalette(
                         isLightWallpaper = true,
                         isLightBackdrop = isLightWallpaper,
                         frostActive = hasBackdropBitmap,
-                        surfaceColor = Color.argb((alphaInt * baseA).roundToInt(), 246, 248, 252),
+                        surfaceColor = Color.argb((alphaInt * baseA).roundToInt(), surfR, surfG, surfB),
                         lipColor = Color.TRANSPARENT,
-                        borderColor = Color.argb((alphaInt * 0.20f).roundToInt(), 255, 255, 255),
-                        primaryInk = scaleAlpha(NotificationThemeSpec.WHITE_SURFACE_PRIMARY_INK, alphaFrac),
-                        secondaryInk = scaleAlpha(NotificationThemeSpec.WHITE_SURFACE_SECONDARY_INK, alphaFrac),
-                        mutedInk = scaleAlpha(NotificationThemeSpec.WHITE_SURFACE_MUTED_INK, alphaFrac),
-                        badgeBg = Color.argb((alphaInt * 0.09f).roundToInt(), 20, 22, 26),
-                        dividerColor = Color.argb((alphaInt * 0.08f).roundToInt(), 20, 22, 26),
-                        shadowColor = Color.argb((alphaInt * 0.11f).roundToInt(), 0, 0, 0),
-                        accentColor = Color.argb(alphaInt, 24, 92, 188),
+                        borderColor = Color.argb((alphaInt * 0.56f).roundToInt(), 255, 255, 255),
+                        primaryInk = ink,
+                        secondaryInk = secInk,
+                        mutedInk = mutInk,
+                        badgeBg = Color.argb((alphaInt * 0.14f).roundToInt(), Color.red(seed), Color.green(seed), Color.blue(seed)),
+                        dividerColor = Color.argb((alphaInt * 0.09f).roundToInt(), Color.red(ink), Color.green(ink), Color.blue(ink)),
+                        shadowColor = Color.argb((alphaInt * 0.10f).roundToInt(), 18, 14, 38),
+                        accentColor = accent,
                         glyphInk = bareGlyphInk,
-                        glowColor = if (!hasBackdropBitmap) seed else 0
+                        glowColor = seed
                     )
                 }
             }
             NotificationSurfaceMode.AMBIENT_GLOW -> {
                 if (isNightMode) {
-                    val baseA = if (hasBackdropBitmap) BackdropSpec.AMBIENT_SCRIM_ALPHA_DARK else 0.78f
+                    val baseA = if (hasBackdropBitmap) 0.38f else 0.64f
                     ResolvedPalette(
                         isLightWallpaper = false,
                         isLightBackdrop = isLightWallpaper,
                         frostActive = hasBackdropBitmap,
-                        surfaceColor = Color.argb((alphaInt * baseA).roundToInt(), 20, 22, 28),
+                        surfaceColor = Color.argb((alphaInt * baseA).roundToInt(), 20, 22, 34),
                         lipColor = Color.TRANSPARENT,
-                        borderColor = Color.argb((alphaInt * 0.20f).roundToInt(), 255, 255, 255),
+                        borderColor = Color.argb((alphaInt * 0.30f).roundToInt(), 255, 255, 255),
                         primaryInk = Color.argb(alphaInt, 255, 255, 255),
-                        secondaryInk = Color.argb((alphaInt * 0.86f).roundToInt(), 228, 232, 240),
-                        mutedInk = Color.argb((alphaInt * 0.65f).roundToInt(), 190, 198, 212),
+                        secondaryInk = Color.argb((alphaInt * 0.86f).roundToInt(), 234, 238, 246),
+                        mutedInk = Color.argb((alphaInt * 0.68f).roundToInt(), 206, 214, 228),
                         badgeBg = Color.argb((alphaInt * 0.16f).roundToInt(), 255, 255, 255),
-                        dividerColor = Color.argb((alphaInt * 0.11f).roundToInt(), 255, 255, 255),
-                        shadowColor = Color.argb((alphaInt * 0.18f).roundToInt(), 0, 0, 0),
-                        accentColor = Color.argb(alphaInt, 168, 199, 250),
+                        dividerColor = Color.argb((alphaInt * 0.12f).roundToInt(), 255, 255, 255),
+                        shadowColor = Color.argb((alphaInt * 0.14f).roundToInt(), 0, 0, 0),
+                        accentColor = Color.argb(alphaInt, 180, 210, 255),
                         glyphInk = bareGlyphInk,
                         glowColor = seed
                     )
                 } else {
-                    val baseA = if (hasBackdropBitmap) BackdropSpec.AMBIENT_SCRIM_ALPHA_LIGHT else 0.86f
+                    val baseA = if (hasBackdropBitmap) 0.50f else 0.74f
                     ResolvedPalette(
                         isLightWallpaper = true,
                         isLightBackdrop = isLightWallpaper,
                         frostActive = hasBackdropBitmap,
-                        surfaceColor = Color.argb((alphaInt * baseA).roundToInt(), 244, 246, 250),
+                        surfaceColor = Color.argb((alphaInt * baseA).roundToInt(), 250, 250, 255),
                         lipColor = Color.TRANSPARENT,
-                        borderColor = Color.argb((alphaInt * 0.16f).roundToInt(), 20, 22, 26),
+                        borderColor = Color.argb((alphaInt * 0.48f).roundToInt(), 255, 255, 255),
                         primaryInk = scaleAlpha(NotificationThemeSpec.WHITE_SURFACE_PRIMARY_INK, alphaFrac),
                         secondaryInk = scaleAlpha(NotificationThemeSpec.WHITE_SURFACE_SECONDARY_INK, alphaFrac),
                         mutedInk = scaleAlpha(NotificationThemeSpec.WHITE_SURFACE_MUTED_INK, alphaFrac),
-                        badgeBg = Color.argb((alphaInt * 0.08f).roundToInt(), 20, 22, 26),
+                        badgeBg = Color.argb((alphaInt * 0.10f).roundToInt(), 20, 22, 26),
                         dividerColor = Color.argb((alphaInt * 0.08f).roundToInt(), 20, 22, 26),
-                        shadowColor = Color.argb((alphaInt * 0.11f).roundToInt(), 0, 0, 0),
+                        shadowColor = Color.argb((alphaInt * 0.09f).roundToInt(), 0, 0, 0),
                         accentColor = Color.argb(alphaInt, 26, 115, 232),
                         glyphInk = bareGlyphInk,
                         glowColor = seed
@@ -656,14 +680,11 @@ object NotificationKitRenderer {
                 }
             }
             NotificationSurfaceMode.MONET_TINTED -> {
-                val hsv = FloatArray(3)
-                Color.colorToHSV(seed, hsv)
-                val hue = hsv[0]
                 if (isNightMode) {
-                    val surfCol = Color.HSVToColor((alphaInt * 0.90f).roundToInt(), floatArrayOf(hue, hsv[1].coerceIn(0.18f, 0.34f), 0.17f))
+                    val surfCol = Color.HSVToColor((alphaInt * 0.90f).roundToInt(), floatArrayOf(hue, hsv[1].coerceIn(0.20f, 0.38f), 0.18f))
                     val primInk = Color.HSVToColor(alphaInt, floatArrayOf(hue, 0.08f, 0.98f))
                     val secInk = Color.HSVToColor((alphaInt * 0.86f).roundToInt(), floatArrayOf(hue, 0.14f, 0.86f))
-                    val mutInk = Color.HSVToColor((alphaInt * 0.68f).roundToInt(), floatArrayOf(hue, 0.16f, 0.70f))
+                    val mutInk = Color.HSVToColor((alphaInt * 0.68f).roundToInt(), floatArrayOf(hue, 0.16f, 0.72f))
                     val accent = Color.HSVToColor(alphaInt, floatArrayOf(hue, hsv[1].coerceIn(0.40f, 0.72f), 0.88f))
                     ResolvedPalette(
                         isLightWallpaper = false,
@@ -671,20 +692,20 @@ object NotificationKitRenderer {
                         frostActive = false,
                         surfaceColor = surfCol,
                         lipColor = Color.TRANSPARENT,
-                        borderColor = Color.argb((alphaInt * 0.18f).roundToInt(), Color.red(accent), Color.green(accent), Color.blue(accent)),
+                        borderColor = Color.argb((alphaInt * 0.22f).roundToInt(), Color.red(accent), Color.green(accent), Color.blue(accent)),
                         primaryInk = primInk,
                         secondaryInk = secInk,
                         mutedInk = mutInk,
-                        badgeBg = Color.argb((alphaInt * 0.16f).roundToInt(), Color.red(accent), Color.green(accent), Color.blue(accent)),
+                        badgeBg = Color.argb((alphaInt * 0.18f).roundToInt(), Color.red(accent), Color.green(accent), Color.blue(accent)),
                         dividerColor = Color.argb((alphaInt * 0.11f).roundToInt(), 255, 255, 255),
                         shadowColor = Color.argb((alphaInt * 0.18f).roundToInt(), 0, 0, 0),
                         accentColor = accent,
                         glyphInk = bareGlyphInk
                     )
                 } else {
-                    val surfCol = Color.HSVToColor((alphaInt * 0.94f).roundToInt(), floatArrayOf(hue, hsv[1].coerceIn(0.08f, 0.18f), 0.96f))
-                    val primInk = Color.HSVToColor(alphaInt, floatArrayOf(hue, 0.25f, 0.13f))
-                    val secInk = Color.HSVToColor((alphaInt * 0.84f).roundToInt(), floatArrayOf(hue, 0.22f, 0.30f))
+                    val surfCol = Color.HSVToColor((alphaInt * 0.94f).roundToInt(), floatArrayOf(hue, hsv[1].coerceIn(0.10f, 0.22f), 0.95f))
+                    val primInk = Color.HSVToColor(alphaInt, floatArrayOf(hue, 0.28f, 0.14f))
+                    val secInk = Color.HSVToColor((alphaInt * 0.84f).roundToInt(), floatArrayOf(hue, 0.24f, 0.30f))
                     val mutInk = Color.HSVToColor((alphaInt * 0.68f).roundToInt(), floatArrayOf(hue, 0.18f, 0.44f))
                     val accent = Color.HSVToColor(alphaInt, floatArrayOf(hue, hsv[1].coerceIn(0.50f, 0.82f), 0.48f))
                     ResolvedPalette(
@@ -693,11 +714,11 @@ object NotificationKitRenderer {
                         frostActive = false,
                         surfaceColor = surfCol,
                         lipColor = Color.TRANSPARENT,
-                        borderColor = Color.argb((alphaInt * 0.18f).roundToInt(), Color.red(accent), Color.green(accent), Color.blue(accent)),
+                        borderColor = Color.argb((alphaInt * 0.20f).roundToInt(), Color.red(accent), Color.green(accent), Color.blue(accent)),
                         primaryInk = primInk,
                         secondaryInk = secInk,
                         mutedInk = mutInk,
-                        badgeBg = Color.argb((alphaInt * 0.12f).roundToInt(), Color.red(accent), Color.green(accent), Color.blue(accent)),
+                        badgeBg = Color.argb((alphaInt * 0.14f).roundToInt(), Color.red(accent), Color.green(accent), Color.blue(accent)),
                         dividerColor = Color.argb((alphaInt * 0.09f).roundToInt(), Color.red(primInk), Color.green(primInk), Color.blue(primInk)),
                         shadowColor = Color.argb((alphaInt * 0.12f).roundToInt(), 0, 0, 0),
                         accentColor = accent,
@@ -718,7 +739,7 @@ object NotificationKitRenderer {
                             NotificationThemeSpec.DARK_SURFACE_RGB_B
                         ),
                         lipColor = Color.TRANSPARENT,
-                        borderColor = Color.argb((alphaInt * 0.14f).roundToInt(), 255, 255, 255),
+                        borderColor = Color.argb((alphaInt * 0.16f).roundToInt(), 255, 255, 255),
                         primaryInk = Color.argb(alphaInt, 255, 255, 255),
                         secondaryInk = scaleAlpha(NotificationThemeSpec.DARK_SURFACE_SECONDARY_INK, alphaFrac),
                         mutedInk = scaleAlpha(NotificationThemeSpec.DARK_SURFACE_MUTED_INK, alphaFrac),
@@ -733,7 +754,7 @@ object NotificationKitRenderer {
                         isLightWallpaper = true,
                         isLightBackdrop = isLightWallpaper,
                         frostActive = false,
-                        surfaceColor = Color.argb((alphaInt * 0.95f).roundToInt(), 246, 248, 251),
+                        surfaceColor = Color.argb((alphaInt * 0.96f).roundToInt(), 248, 249, 252),
                         lipColor = Color.TRANSPARENT,
                         borderColor = Color.argb((alphaInt * 0.11f).roundToInt(), 20, 22, 26),
                         primaryInk = scaleAlpha(NotificationThemeSpec.WHITE_SURFACE_PRIMARY_INK, alphaFrac),
@@ -873,6 +894,56 @@ object NotificationKitRenderer {
             NotificationStyle.STOCK, NotificationStyle.HIDDEN -> 0f
             NotificationStyle.ICONS_ONLY -> if (config.notificationIconsBackdrop) 38f * density else 30f * density
             NotificationStyle.FROSTED_PILL -> 42f * density
+            NotificationStyle.CAPSULE_PILLS -> {
+                val sidePad = NotificationThemeSpec.CARD_SIDE_PADDING_DP * density
+                val cardW = (screenW - sidePad * 2f).coerceAtLeast(180f * density)
+                val maxCards = config.notificationMaxCards.coerceIn(1, 5)
+                val visible = groups.take(maxCards)
+                val pillGap = 10f * density
+                var totalH = 0f
+                visible.forEachIndexed { idx, group ->
+                    val isExp = group.groupId == expandedGroupId
+                    val expP = if (isExp) expandProgress.coerceIn(0f, 1f) else 0f
+                    val baseH = measureFluidPillHeightPx(group, config, density, expP, cardW)
+                    if (group.groupId == dismissingGroupId) {
+                        totalH += (baseH + if (idx < visible.lastIndex) pillGap else 0f) * dismissCollapseScale.coerceIn(0f, 1f)
+                    } else {
+                        totalH += baseH
+                        if (idx < visible.lastIndex) totalH += pillGap
+                    }
+                }
+                if (groups.size > maxCards || (groups.size > 1 && groups.any { it.isClearable })) {
+                    totalH += 12f * density + 42f * density
+                }
+                totalH
+            }
+            NotificationStyle.FLUID_STEPPED -> {
+                val sidePad = NotificationThemeSpec.CARD_SIDE_PADDING_DP * density
+                val cardW = (screenW - sidePad * 2f).coerceAtLeast(180f * density)
+                val maxCards = config.notificationMaxCards.coerceIn(1, 5)
+                val visible = groups.take(maxCards)
+                val cardGap = 10f * density
+                var totalH = 0f
+                visible.forEachIndexed { idx, group ->
+                    val isExp = group.groupId == expandedGroupId
+                    val expP = if (isExp) expandProgress.coerceIn(0f, 1f) else 0f
+                    val baseH = if (idx == 0) {
+                        measureSteppedCardHeightPx(group, cardW, config, density, expP)
+                    } else {
+                        measureFluidPillHeightPx(group, config, density, expP, cardW)
+                    }
+                    if (group.groupId == dismissingGroupId) {
+                        totalH += (baseH + if (idx < visible.lastIndex) cardGap else 0f) * dismissCollapseScale.coerceIn(0f, 1f)
+                    } else {
+                        totalH += baseH
+                        if (idx < visible.lastIndex) totalH += cardGap
+                    }
+                }
+                if (groups.size > maxCards || (groups.size > 1 && groups.any { it.isClearable })) {
+                    totalH += 12f * density + 42f * density
+                }
+                totalH
+            }
             NotificationStyle.GROUPED_CARDS -> {
                 val sidePad = NotificationThemeSpec.CARD_SIDE_PADDING_DP * density
                 val cardW = (screenW - sidePad * 2f).coerceAtLeast(120f * density)
@@ -890,8 +961,8 @@ object NotificationKitRenderer {
                         if (idx < visible.lastIndex) totalH += cardGap
                     }
                 }
-                if (groups.size > maxCards || groups.any { it.isClearable }) {
-                    totalH += 10f * density + 30f * density
+                if (groups.size > maxCards || (groups.size > 1 && groups.any { it.isClearable })) {
+                    totalH += 12f * density + 42f * density
                 }
                 totalH
             }
@@ -961,18 +1032,8 @@ object NotificationKitRenderer {
             }
         } else null
 
-        val backdropMatrix: Matrix? = if (backdropBmp != null && wallpaperBitmap != null && !wallpaperBitmap.isRecycled) {
-            val bw = wallpaperBitmap.width.toFloat().coerceAtLeast(1f)
-            val bh = wallpaperBitmap.height.toFloat().coerceAtLeast(1f)
-            val baseScale = max(screenW / bw, screenH / bh) * wallpaperZoom.coerceAtLeast(0.5f)
-            val destW = bw * baseScale
-            val destH = bh * baseScale
-            val tx = (screenW - destW) / 2f
-            val ty = (screenH - destH) / 2f
-            scratchMatrix.reset()
-            scratchMatrix.postScale(destW / backdropBmp.width.toFloat(), destH / backdropBmp.height.toFloat())
-            scratchMatrix.postTranslate(tx, ty)
-            scratchMatrix
+        val backdropMatrix: Matrix? = if (backdropBmp != null) {
+            computeFrostMatrix(backdropBmp, wallpaperBitmap, screenW, screenH, wallpaperZoom)
         } else null
 
         val isLightWallpaper = if (effDoze >= 0.98f) {
@@ -1033,6 +1094,22 @@ object NotificationKitRenderer {
                     peekGroupId, peekProgress, peekAlphaScale * awakeAlpha, peekSwipeOffsetPx,
                     swipingGroupId, swipeOffsetPx, pressedTarget, pressScale, clockAvoidRect, dateAvoidRect
                 )
+                NotificationStyle.CAPSULE_PILLS -> drawCapsulePills(
+                    canvas, groups, config, screenW, topY, maxBottomY, density, nowMillis,
+                    awakePalette, backdropBmp, backdropMatrix,
+                    expandedGroupId, collapsingGroupId, expandProgress,
+                    swipingGroupId, swipeOffsetPx,
+                    dismissingGroupId, dismissCollapseScale,
+                    pressedTarget, pressScale, newGroupIds, entryProgress
+                )
+                NotificationStyle.FLUID_STEPPED -> drawFluidStepped(
+                    canvas, groups, config, screenW, topY, maxBottomY, density, nowMillis,
+                    awakePalette, backdropBmp, backdropMatrix,
+                    expandedGroupId, collapsingGroupId, expandProgress,
+                    swipingGroupId, swipeOffsetPx,
+                    dismissingGroupId, dismissCollapseScale,
+                    pressedTarget, pressScale, newGroupIds, entryProgress
+                )
                 NotificationStyle.GROUPED_CARDS -> drawGroupedCards(
                     canvas, groups, config, screenW, topY, maxBottomY, density, nowMillis,
                     awakePalette, backdropBmp, backdropMatrix,
@@ -1057,6 +1134,22 @@ object NotificationKitRenderer {
                 nowMillis, palette, backdropBmp, backdropMatrix,
                 peekGroupId, peekProgress, peekAlphaScale, peekSwipeOffsetPx,
                 swipingGroupId, swipeOffsetPx, pressedTarget, pressScale, clockAvoidRect, dateAvoidRect
+            )
+            NotificationStyle.CAPSULE_PILLS -> drawCapsulePills(
+                canvas, groups, config, screenW, topY, maxBottomY, density, nowMillis,
+                palette, backdropBmp, backdropMatrix,
+                expandedGroupId, collapsingGroupId, expandProgress,
+                swipingGroupId, swipeOffsetPx,
+                dismissingGroupId, dismissCollapseScale,
+                pressedTarget, pressScale, newGroupIds, entryProgress
+            )
+            NotificationStyle.FLUID_STEPPED -> drawFluidStepped(
+                canvas, groups, config, screenW, topY, maxBottomY, density, nowMillis,
+                palette, backdropBmp, backdropMatrix,
+                expandedGroupId, collapsingGroupId, expandProgress,
+                swipingGroupId, swipeOffsetPx,
+                dismissingGroupId, dismissCollapseScale,
+                pressedTarget, pressScale, newGroupIds, entryProgress
             )
             NotificationStyle.GROUPED_CARDS -> drawGroupedCards(
                 canvas, groups, config, screenW, topY, maxBottomY, density, nowMillis,
@@ -1586,8 +1679,8 @@ object NotificationKitRenderer {
         if (groups.isEmpty()) return emptyList()
         val visible = groups.take(5)
         val overflowCount = (groups.size - visible.size).coerceAtLeast(0)
-        val iconSz = 19f * density
-        val itemGap = 15f * density
+        val iconSz = 20f * density
+        val itemGap = 16f * density
         val rowH = 30f * density
         metaPaint.textSize = 12f * density
         val overflowStr = if (overflowCount > 0) "+$overflowCount" else null
@@ -1618,8 +1711,8 @@ object NotificationKitRenderer {
         if (groups.isEmpty() || p <= 0.01f) return
         val visible = groups.take(5)
         val overflowCount = (groups.size - visible.size).coerceAtLeast(0)
-        val iconSz = 19f * density
-        val itemGap = 15f * density
+        val iconSz = 20f * density
+        val itemGap = 16f * density
         val rowH = 30f * density
         metaPaint.textSize = 12f * density
         metaPaint.clearShadowLayer()
@@ -2129,7 +2222,7 @@ object NotificationKitRenderer {
         val cardRadius = NotificationThemeSpec.CARD_CORNER_RADIUS_DP * density
         val cardGap = NotificationThemeSpec.CARD_GAP_DP * density
         val maxCards = config.notificationMaxCards.coerceIn(1, 5)
-        val footerReserve = if (groups.size > maxCards || groups.any { it.isClearable }) 40f * density else 0f
+        val footerReserve = if (groups.size > maxCards || (groups.size > 1 && groups.any { it.isClearable })) 54f * density else 0f
 
         val targets = mutableListOf<NotificationHitTarget>()
         val totalBounds = RectF()
@@ -2482,30 +2575,1492 @@ object NotificationKitRenderer {
             renderedCount++
         }
 
-        val remainingApps = (groups.size - renderedCount).coerceAtLeast(0)
-        val hasClearable = groups.any { it.isClearable }
-        if ((remainingApps > 0 || hasClearable) && cursorY + 30f * density <= maxBottomY) {
-            val pillH = 29f * density
-            val padH = 14f * density
-            val pillGap = 8f * density
-            metaPaint.textSize = 11.5f * density
+        appendFooterRow(canvas, groups, renderedCount, cursorY, maxBottomY, screenW, density, palette, frostBitmap, frostMatrix, pressedTarget, totalBounds, targets)
 
+        return NotificationHitLayout(totalBounds = totalBounds, targets = targets)
+    }
+
+    private fun computeFrostMatrix(
+        frostBmp: Bitmap?,
+        wallpaperBmp: Bitmap?,
+        screenW: Float,
+        screenH: Float,
+        zoom: Float
+    ): Matrix? {
+        if (frostBmp == null || frostBmp.isRecycled) return null
+        if (wallpaperBmp != null && !wallpaperBmp.isRecycled) {
+            val bw = wallpaperBmp.width.toFloat().coerceAtLeast(1f)
+            val bh = wallpaperBmp.height.toFloat().coerceAtLeast(1f)
+            val baseScale = max(screenW / bw, screenH / bh) * zoom.coerceAtLeast(0.5f)
+            val destW = bw * baseScale
+            val destH = bh * baseScale
+            scratchMatrix.reset()
+            scratchMatrix.postScale(destW / frostBmp.width.toFloat(), destH / frostBmp.height.toFloat())
+            scratchMatrix.postTranslate((screenW - destW) / 2f, (screenH - destH) / 2f)
+            return scratchMatrix
+        }
+        scratchMatrix.reset()
+        scratchMatrix.postScale(screenW / frostBmp.width.toFloat().coerceAtLeast(1f), screenH / frostBmp.height.toFloat().coerceAtLeast(1f))
+        return scratchMatrix
+    }
+
+    private fun resolveFluidGlassPalette(
+        alphaInt: Int,
+        hasBackdropBitmap: Boolean,
+        config: LockscreenConfig,
+        fallbackColors: WallpaperColors?,
+        wallpaperBitmap: Bitmap?,
+        bareGlyphInk: Int
+    ): ResolvedPalette {
+        val wpSeed = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 && fallbackColors != null ->
+                try { fallbackColors.primaryColor.toArgb() } catch (_: Throwable) { resolveMonetSeedColor(config, fallbackColors, wallpaperBitmap) }
+            else -> resolveMonetSeedColor(config, fallbackColors, wallpaperBitmap)
+        }
+        val hsv = FloatArray(3)
+        Color.colorToHSV(wpSeed, hsv)
+        val hue = hsv[0]
+        val sat = hsv[1].coerceIn(0.18f, 0.56f)
+        
+        val surfR = (242 + (Color.red(wpSeed) - 242) * 0.14f).roundToInt().coerceIn(216, 255)
+        val surfG = (241 + (Color.green(wpSeed) - 241) * 0.14f).roundToInt().coerceIn(216, 255)
+        val surfB = (250 + (Color.blue(wpSeed) - 250) * 0.14f).roundToInt().coerceIn(224, 255)
+        val surfaceAlpha = if (hasBackdropBitmap) 0.50f else 0.70f
+
+        val inkColor = Color.HSVToColor(alphaInt, floatArrayOf(hue, (sat * 0.65f).coerceIn(0.20f, 0.44f), 0.18f))
+        val secInk = Color.HSVToColor((alphaInt * 0.74f).roundToInt(), floatArrayOf(hue, (sat * 0.45f).coerceIn(0.12f, 0.34f), 0.27f))
+        val mutInk = Color.HSVToColor((alphaInt * 0.56f).roundToInt(), floatArrayOf(hue, (sat * 0.36f).coerceIn(0.08f, 0.28f), 0.35f))
+        val accent = Color.HSVToColor(alphaInt, floatArrayOf(hue, sat.coerceIn(0.35f, 0.68f), 0.56f))
+
+        return ResolvedPalette(
+            isLightWallpaper = true,
+            isLightBackdrop = false,
+            frostActive = hasBackdropBitmap,
+            surfaceColor = Color.argb((alphaInt * surfaceAlpha).roundToInt(), surfR, surfG, surfB),
+            lipColor = Color.TRANSPARENT,
+            borderColor = Color.argb((alphaInt * 0.54f).roundToInt(), 255, 255, 255),
+            primaryInk = inkColor,
+            secondaryInk = secInk,
+            mutedInk = mutInk,
+            badgeBg = Color.argb((alphaInt * 0.16f).roundToInt(), Color.red(wpSeed), Color.green(wpSeed), Color.blue(wpSeed)),
+            dividerColor = Color.argb((alphaInt * 0.10f).roundToInt(), Color.red(inkColor), Color.green(inkColor), Color.blue(inkColor)),
+            shadowColor = Color.argb((alphaInt * 0.10f).roundToInt(), 18, 12, 36),
+            accentColor = accent,
+            glyphInk = bareGlyphInk,
+            glowColor = wpSeed
+        )
+    }
+
+    private fun formatClockTime(timeMs: Long): String {
+        return java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+            .format(java.util.Date(timeMs))
+    }
+
+    private fun cleanDisplayText(raw: String): String {
+        if (raw.isEmpty()) return ""
+        val sb = StringBuilder(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            val cp = raw.codePointAt(i)
+            val type = Character.getType(cp)
+            val isSymbolOrEmoji = type == Character.OTHER_SYMBOL.toInt() ||
+                type == Character.SURROGATE.toInt() ||
+                type == Character.FORMAT.toInt()
+            if (!isSymbolOrEmoji) {
+                sb.appendCodePoint(cp)
+            }
+            i += Character.charCount(cp)
+        }
+        return sb.toString().replace(Regex("\\s+"), " ").trim()
+    }
+
+    private fun extractMonogram(primary: String, fallbackAppName: String): String {
+        val clean = cleanDisplayText(primary).ifBlank { cleanDisplayText(fallbackAppName) }
+        val tokens = clean.split(Regex("[\\s._\\-:]+")).map { token ->
+            val letters = StringBuilder()
+            var i = 0
+            while (i < token.length) {
+                val cp = token.codePointAt(i)
+                if (Character.isLetterOrDigit(cp)) letters.appendCodePoint(cp)
+                i += Character.charCount(cp)
+            }
+            letters.toString()
+        }.filter { it.isNotEmpty() }
+
+        return when {
+            tokens.size >= 2 -> {
+                val c1 = String(Character.toChars(tokens[0].codePointAt(0)))
+                val c2 = String(Character.toChars(tokens[1].codePointAt(0)))
+                (c1 + c2).uppercase(java.util.Locale.getDefault())
+            }
+            tokens.size == 1 -> {
+                val t = tokens[0]
+                val first = t.codePointAt(0)
+                val secondIdx = Character.charCount(first)
+                if (secondIdx < t.length) {
+                    val second = t.codePointAt(secondIdx)
+                    (String(Character.toChars(first)) + String(Character.toChars(second))).uppercase(java.util.Locale.getDefault())
+                } else {
+                    String(Character.toChars(first)).uppercase(java.util.Locale.getDefault())
+                }
+            }
+            else -> "N"
+        }
+    }
+
+    private fun measureFluidPillHeightPx(
+        group: LockNotifAppGroup,
+        config: LockscreenConfig,
+        density: Float,
+        expandP: Float,
+        cardW: Float = 340f * density
+    ): Float {
+        val lead = group.items.firstOrNull()
+        val hasProg = lead?.hasProgress == true
+        val collapsedH = (if (hasProg) 54f else 48f) * density
+        if (expandP <= 0.01f) return collapsedH
+        val expandedH = measureSteppedCardHeightPx(group, cardW, config, density, expandP = 1f)
+        return collapsedH + (expandedH - collapsedH) * expandP.coerceIn(0f, 1f)
+    }
+
+    private fun measureSteppedCardHeightPx(
+        group: LockNotifAppGroup,
+        cardW: Float,
+        config: LockscreenConfig,
+        density: Float,
+        expandP: Float = 1f
+    ): Float {
+        val lead = group.items.firstOrNull()
+        val hasPic = !group.isRedacted && ((group.pictureBitmap ?: lead?.pictureBitmap)?.let { !it.isRecycled } == true)
+        val hasProg = lead?.hasProgress == true
+        val hasActions = config.notificationShowActions && lead != null && !lead.isRedacted && lead.actions.isNotEmpty()
+        val tabH = 48f * density
+        val neckGap = 5f * density
+        val bodyPadH = 18f * density
+        val previewW = if (hasPic) (cardW * 0.35f).coerceIn(84f * density, 122f * density) + 12f * density else 0f
+        val bodyMaxW = (cardW - bodyPadH * 2f - previewW).toInt().coerceAtLeast((100f * density).toInt())
+
+        val headline = cleanDisplayText(if (group.isRedacted) "Sensitive content hidden" else group.primaryTitle.ifBlank { group.appName })
+            .ifBlank { group.appName }
+        val subline = cleanDisplayText(if (group.isRedacted) {
+            if (group.count > 1) "${group.count} new notifications" else "Unlock to view"
+        } else {
+            group.primaryText
+        })
+
+        fluidTitlePaint.textSize = 16f * density
+        val titleLayout = StaticLayout.Builder.obtain(headline, 0, headline.length, fluidTitlePaint, bodyMaxW)
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setLineSpacing(0f, 1.05f)
+            .setIncludePad(false)
+            .setMaxLines(2)
+            .setEllipsize(TextUtils.TruncateAt.END)
+            .build()
+
+        bodyPaint.textSize = 12.8f * density
+        val subH = if (subline.isNotBlank() && !subline.equals(headline, ignoreCase = true)) {
+            buildBodyLayout(subline, bodyMaxW, maxLines = 2).height.toFloat() + 4f * density
+        } else 0f
+
+        var bodyH = 12f * density + titleLayout.height.toFloat() + subH + 14f * density
+        if (hasProg) bodyH += 14f * density
+        if (group.count > 1) bodyH += min(group.items.drop(1).size, 2) * 20f * density + 4f * density
+        if (hasActions) bodyH += 35f * density
+        if (hasPic) bodyH = max(bodyH, 104f * density)
+
+        return tabH + neckGap + max(72f * density, bodyH)
+    }
+
+    private fun buildConnectedLiquidSteppedPath(
+        outPath: Path,
+        cardLeft: Float,
+        cardTop: Float,
+        cardRight: Float,
+        cardBottom: Float,
+        tabW: Float,
+        tabH: Float,
+        neckGap: Float,
+        leftPinch: Float,
+        rightPinch: Float,
+        bodyCornerR: Float,
+        filletR: Float
+    ) {
+        outPath.rewind()
+        val pillR = (tabH * 0.5f).coerceAtLeast(8f)
+        val safeTabW = tabW.coerceIn(pillR * 2f + 16f, (cardRight - cardLeft - bodyCornerR - filletR * 0.5f).coerceAtLeast(pillR * 2f + 16f))
+        val tabRight = cardLeft + safeTabW
+        val bodyTop = cardTop + tabH + neckGap
+        val yWaist = cardTop + tabH + neckGap * 0.5f
+
+        val rb = bodyCornerR.coerceAtMost(min((cardRight - cardLeft) * 0.45f, (cardBottom - bodyTop) * 0.48f))
+        val leftCardR = (rb * 0.80f).coerceAtMost((cardBottom - bodyTop) * 0.46f)
+        val rf = filletR.coerceAtMost(max(8f, cardRight - tabRight - rb))
+        val lPinch = leftPinch.coerceIn(0f, safeTabW * 0.14f)
+        val rPinch = rightPinch.coerceIn(0f, safeTabW * 0.10f)
+
+        val xLeftWaist = cardLeft + lPinch
+        val xRightWaist = tabRight - rPinch
+        val yRightWaist = cardTop + tabH + neckGap * 0.25f
+        
+        outPath.moveTo(cardLeft, cardTop + pillR)
+        outPath.cubicTo(
+            cardLeft, cardTop + pillR * 0.45f,
+            cardLeft + pillR * 0.45f, cardTop,
+            cardLeft + pillR, cardTop
+        )
+        outPath.lineTo(tabRight - pillR, cardTop)
+        
+        outPath.cubicTo(
+            tabRight - pillR * 0.45f, cardTop,
+            tabRight, cardTop + pillR * 0.45f,
+            tabRight, cardTop + pillR
+        )
+        
+        val rightCtrlY = max(4f, (yRightWaist - (cardTop + pillR)) * 0.48f)
+        outPath.cubicTo(
+            tabRight, cardTop + pillR + rightCtrlY,
+            xRightWaist, yRightWaist - rightCtrlY * 0.65f,
+            xRightWaist, yRightWaist
+        )
+        outPath.cubicTo(
+            xRightWaist, bodyTop,
+            xRightWaist + rf * 0.42f, bodyTop,
+            xRightWaist + rf, bodyTop
+        )
+        
+        outPath.lineTo(cardRight - rb, bodyTop)
+        outPath.cubicTo(
+            cardRight - rb * 0.45f, bodyTop,
+            cardRight, bodyTop + rb * 0.45f,
+            cardRight, bodyTop + rb
+        )
+        outPath.lineTo(cardRight, cardBottom - rb)
+        outPath.cubicTo(
+            cardRight, cardBottom - rb * 0.45f,
+            cardRight - rb * 0.45f, cardBottom,
+            cardRight - rb, cardBottom
+        )
+        outPath.lineTo(cardLeft + rb, cardBottom)
+        outPath.cubicTo(
+            cardLeft + rb * 0.45f, cardBottom,
+            cardLeft, cardBottom - rb * 0.45f,
+            cardLeft, cardBottom - rb
+        )
+        
+        outPath.lineTo(cardLeft, bodyTop + leftCardR)
+        val leftBotCtrlY = max(4f, (bodyTop + leftCardR - yWaist) * 0.42f)
+        val leftTopCtrlY = max(4f, (yWaist - (cardTop + pillR)) * 0.42f)
+        outPath.cubicTo(
+            cardLeft, bodyTop + leftCardR - leftBotCtrlY,
+            xLeftWaist, yWaist + leftBotCtrlY * 0.55f,
+            xLeftWaist, yWaist
+        )
+        outPath.cubicTo(
+            xLeftWaist, yWaist - leftTopCtrlY * 0.55f,
+            cardLeft, cardTop + pillR + leftTopCtrlY,
+            cardLeft, cardTop + pillR
+        )
+        outPath.close()
+    }
+
+    private fun drawFluidPathSurface(
+        canvas: Canvas,
+        path: Path,
+        bounds: RectF,
+        palette: ResolvedPalette,
+        frostBitmap: Bitmap?,
+        frostMatrix: Matrix?,
+        alphaScale: Float,
+        density: Float,
+        dxShift: Float = 0f,
+        isPressed: Boolean = false
+    ) {
+        val alphaInt = (alphaScale.coerceIn(0f, 1f) * 255).roundToInt().coerceIn(0, 255)
+        if (alphaInt <= 2) return
+
+        if (alphaScale > 0.25f && Color.alpha(palette.shadowColor) > 0) {
+            fillPaint.color = Color.argb((alphaInt * 0.06f).roundToInt(), 0, 0, 0)
+            fillPaint.setShadowLayer(14f * density, 0f, 4f * density, scaleAlpha(palette.shadowColor, alphaScale))
+            canvas.drawPath(path, fillPaint)
+            fillPaint.clearShadowLayer()
+        }
+
+        if (palette.frostActive && frostBitmap != null && !frostBitmap.isRecycled && frostMatrix != null) {
+            canvas.save()
+            canvas.clipPath(path)
+            if (dxShift != 0f) canvas.translate(-dxShift, 0f)
+            iconPaint.colorFilter = null
+            iconPaint.alpha = alphaInt
+            canvas.drawBitmap(frostBitmap, frostMatrix, iconPaint)
+            if (dxShift != 0f) canvas.translate(dxShift, 0f)
+            fillPaint.shader = null
+            fillPaint.color = scaleAlpha(palette.surfaceColor, alphaScale)
+            canvas.drawRect(bounds, fillPaint)
+
+            val sheenTop = if (palette.isLightWallpaper) 0.22f else 0.12f
+            fillPaint.shader = LinearGradient(
+                bounds.left, bounds.top, bounds.left, bounds.bottom,
+                intArrayOf(
+                    Color.argb((alphaInt * sheenTop).roundToInt(), 255, 255, 255),
+                    Color.argb((alphaInt * (sheenTop * 0.25f)).roundToInt(), 255, 255, 255),
+                    Color.TRANSPARENT
+                ),
+                floatArrayOf(0f, 0.45f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(bounds, fillPaint)
+            fillPaint.shader = null
+            canvas.restore()
+        } else {
+            fillPaint.shader = null
+            fillPaint.color = scaleAlpha(palette.surfaceColor, alphaScale)
+            canvas.drawPath(path, fillPaint)
+
+            if (palette.glowColor != 0) {
+                val gAlpha = (alphaInt * (if (palette.isLightWallpaper) 0.16f else 0.22f)).roundToInt()
+                val glowCol = Color.argb(gAlpha, Color.red(palette.glowColor), Color.green(palette.glowColor), Color.blue(palette.glowColor))
+                fillPaint.shader = RadialGradient(
+                    bounds.left + bounds.width() * 0.25f,
+                    bounds.top + bounds.height() * 0.25f,
+                    max(bounds.width(), bounds.height()).coerceAtLeast(1f) * 0.85f,
+                    glowCol,
+                    Color.TRANSPARENT,
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawPath(path, fillPaint)
+                fillPaint.shader = null
+            }
+        }
+
+        if (isPressed) {
+            fillPaint.shader = null
+            fillPaint.color = if (palette.isLightWallpaper) {
+                Color.argb((alphaInt * 0.07f).roundToInt(), 0, 0, 0)
+            } else {
+                Color.argb((alphaInt * 0.12f).roundToInt(), 255, 255, 255)
+            }
+            canvas.drawPath(path, fillPaint)
+        }
+
+        borderStrokePaint.strokeWidth = 0.95f * density
+        val topRim = if (palette.frostActive) {
+            if (palette.isLightWallpaper) 0.54f else 0.36f
+        } else {
+            if (palette.isLightWallpaper) 0.24f else 0.22f
+        }
+        val midRim = topRim * 0.38f
+        borderStrokePaint.shader = LinearGradient(
+            bounds.left, bounds.top, bounds.left, bounds.bottom,
+            intArrayOf(
+                Color.argb((alphaInt * topRim).roundToInt(), 255, 255, 255),
+                Color.argb((alphaInt * midRim).roundToInt(), 255, 255, 255),
+                Color.argb((alphaInt * 0.04f).roundToInt(), 255, 255, 255)
+            ),
+            floatArrayOf(0f, 0.42f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawPath(path, borderStrokePaint)
+        borderStrokePaint.shader = null
+    }
+
+    private fun drawFluidAvatarCluster(
+        canvas: Canvas,
+        group: LockNotifAppGroup,
+        left: Float,
+        centerY: Float,
+        circleSize: Float,
+        config: LockscreenConfig,
+        palette: ResolvedPalette,
+        alphaScale: Float,
+        density: Float
+    ): Float {
+        val showAvatars = config.notificationShowAvatars && !group.isRedacted
+        val avatars = if (showAvatars) {
+            group.items.mapNotNull { it.avatarIcon?.takeIf { b -> !b.isRecycled } }.distinct().take(3)
+        } else emptyList()
+
+        if (avatars.size >= 2) {
+            val subSz = circleSize * 0.72f
+            val overlapStep = subSz * 0.56f
+            val alphaInt = (255 * alphaScale).roundToInt().coerceIn(0, 255)
+            val totalClusterW = subSz + (avatars.size - 1) * overlapStep
+
+            avatars.forEachIndexed { idx, bmp ->
+                val cx = left + subSz / 2f + idx * overlapStep
+                val cy = centerY + (if (idx == 1) -2.5f * density else if (idx == 2) 2.5f * density else 0f)
+                val dst = RectF(cx - subSz / 2f, cy - subSz / 2f, cx + subSz / 2f, cy + subSz / 2f)
+
+                fillPaint.clearShadowLayer()
+                fillPaint.color = scaleAlpha(palette.surfaceColor, alphaScale)
+                canvas.drawCircle(cx, cy, subSz / 2f + 1.6f * density, fillPaint)
+
+                clipPath.rewind()
+                clipPath.addOval(dst, Path.Direction.CW)
+                canvas.save()
+                canvas.clipPath(clipPath)
+                iconPaint.colorFilter = null
+                iconPaint.alpha = alphaInt
+                canvas.drawBitmap(bmp, null, dst, iconPaint)
+                canvas.restore()
+            }
+            return totalClusterW
+        }
+
+        val av = avatars.firstOrNull()
+        val appBmp = group.appIcon?.takeIf { !it.isRecycled }
+        val alphaInt = (255 * alphaScale).roundToInt().coerceIn(0, 255)
+
+        if (av != null) {
+            val dst = RectF(left, centerY - circleSize / 2f, left + circleSize, centerY + circleSize / 2f)
+            clipPath.rewind()
+            clipPath.addOval(dst, Path.Direction.CW)
+            canvas.save()
+            canvas.clipPath(clipPath)
+            iconPaint.colorFilter = null
+            iconPaint.alpha = alphaInt
+            canvas.drawBitmap(av, null, dst, iconPaint)
+            canvas.restore()
+
+            if (appBmp != null) {
+                val bSz = circleSize * 0.44f
+                val bx = dst.right - bSz * 0.35f
+                val by = dst.centerY()
+                val bDst = RectF(bx - bSz / 2f, by - bSz / 2f, bx + bSz / 2f, by + bSz / 2f)
+                fillPaint.clearShadowLayer()
+                fillPaint.color = scaleAlpha(palette.surfaceColor, alphaScale)
+                canvas.drawCircle(bx, by, bSz / 2f + 1.4f * density, fillPaint)
+                clipPath.rewind()
+                clipPath.addOval(bDst, Path.Direction.CW)
+                canvas.save()
+                canvas.clipPath(clipPath)
+                canvas.drawBitmap(appBmp, null, bDst, iconPaint)
+                canvas.restore()
+                return circleSize + bSz * 0.25f
+            }
+            return circleSize
+        }
+
+        val dst = RectF(left, centerY - circleSize / 2f, left + circleSize, centerY + circleSize / 2f)
+        if (appBmp != null && config.notificationColoredIcons) {
+            clipPath.rewind()
+            clipPath.addOval(dst, Path.Direction.CW)
+            canvas.save()
+            canvas.clipPath(clipPath)
+            iconPaint.colorFilter = null
+            iconPaint.alpha = alphaInt
+            canvas.drawBitmap(appBmp, null, dst, iconPaint)
+            canvas.restore()
+            return circleSize
+        }
+
+        val gCol = if (palette.glowColor != 0) palette.glowColor else palette.accentColor
+        val c1 = Color.argb((210 * alphaScale).roundToInt(), ((Color.red(gCol) + 255) / 2), ((Color.green(gCol) + 255) / 2), ((Color.blue(gCol) + 255) / 2))
+        val c2 = Color.argb((210 * alphaScale).roundToInt(), Color.red(gCol), Color.green(gCol), Color.blue(gCol))
+        fillPaint.clearShadowLayer()
+        fillPaint.shader = LinearGradient(dst.left, dst.top, dst.right, dst.bottom, c1, c2, Shader.TileMode.CLAMP)
+        canvas.drawCircle(dst.centerX(), dst.centerY(), circleSize / 2f, fillPaint)
+        fillPaint.shader = null
+        badgeTextPaint.textSize = (circleSize * 0.34f)
+        badgeTextPaint.textAlign = Paint.Align.CENTER
+        badgeTextPaint.color = scaleAlpha(Color.WHITE, alphaScale)
+        val mono = extractMonogram(group.primaryTitle, group.appName)
+        val my = dst.centerY() - (badgeTextPaint.descent() + badgeTextPaint.ascent()) / 2f
+        canvas.drawText(mono, dst.centerX(), my, badgeTextPaint)
+        return circleSize
+    }
+
+    private fun hasMeaningfulSideAction(action: LockNotifAction?): Boolean {
+        if (action == null) return false
+        if (action.hasRemoteInput) return true
+        val t = action.title.lowercase()
+        return t.contains("reply") || t.contains("pause") || t.contains("stop") ||
+            t.contains("play") || t.contains("read") || t.contains("done") ||
+            t.contains("archive") || t.contains("call")
+    }
+
+    private fun drawDetachedActionCircleGlyph(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        size: Float,
+        action: LockNotifAction?,
+        tint: Int,
+        density: Float
+    ) {
+        val u = size / 24f
+        glyphStrokePaint.clearShadowLayer()
+        glyphStrokePaint.color = tint
+        glyphStrokePaint.strokeWidth = 1.75f * density
+        val title = action?.title?.lowercase().orEmpty()
+        canvas.save()
+        canvas.translate(cx - size / 2f, cy - size / 2f)
+        when {
+            action != null && (action.hasRemoteInput || title.contains("reply")) -> {
+                val p = Path().apply {
+                    moveTo(9f * u, 9f * u); lineTo(5f * u, 13f * u); lineTo(9f * u, 17f * u)
+                    moveTo(5f * u, 13f * u); lineTo(15.5f * u, 13f * u)
+                    cubicTo(18.5f * u, 13f * u, 19.5f * u, 15.2f * u, 19.5f * u, 18f * u)
+                }
+                canvas.drawPath(p, glyphStrokePaint)
+            }
+            action != null && (title.contains("pause") || title.contains("stop")) -> {
+                canvas.drawLine(9.5f * u, 7f * u, 9.5f * u, 17f * u, glyphStrokePaint)
+                canvas.drawLine(14.5f * u, 7f * u, 14.5f * u, 17f * u, glyphStrokePaint)
+            }
+            action != null && title.contains("play") -> {
+                val p = Path().apply {
+                    moveTo(8.5f * u, 6.5f * u); lineTo(17.5f * u, 12f * u); lineTo(8.5f * u, 17.5f * u); close()
+                }
+                canvas.drawPath(p, glyphStrokePaint)
+            }
+            action != null && (title.contains("read") || title.contains("done")) -> {
+                val p = Path().apply {
+                    moveTo(5.5f * u, 12.5f * u); lineTo(10f * u, 17f * u); lineTo(18.5f * u, 7.5f * u)
+                }
+                canvas.drawPath(p, glyphStrokePaint)
+            }
+            action != null && title.contains("archive") -> {
+                canvas.drawRoundRect(5f * u, 6f * u, 19f * u, 10f * u, 1.5f * u, 1.5f * u, glyphStrokePaint)
+                canvas.drawRoundRect(6.2f * u, 10f * u, 17.8f * u, 18f * u, 1.5f * u, 1.5f * u, glyphStrokePaint)
+            }
+            else -> {
+                val p = Path().apply {
+                    moveTo(7.5f * u, 9.5f * u); lineTo(12f * u, 14.5f * u); lineTo(16.5f * u, 9.5f * u)
+                }
+                canvas.drawPath(p, glyphStrokePaint)
+            }
+        }
+        canvas.restore()
+    }
+
+    private fun drawAiryDetachedGlassSurface(
+        canvas: Canvas,
+        path: Path,
+        bounds: RectF,
+        palette: ResolvedPalette,
+        frostBitmap: Bitmap?,
+        frostMatrix: Matrix?,
+        alphaScale: Float,
+        density: Float,
+        dxShift: Float = 0f,
+        isPressed: Boolean = false
+    ) {
+        val alphaInt = (alphaScale.coerceIn(0f, 1f) * 255).roundToInt().coerceIn(0, 255)
+        if (alphaInt <= 2) return
+        if (palette.frostActive && frostBitmap != null && !frostBitmap.isRecycled && frostMatrix != null) {
+            canvas.save()
+            canvas.clipPath(path)
+            if (dxShift != 0f) canvas.translate(-dxShift, 0f)
+            iconPaint.colorFilter = null
+            iconPaint.alpha = alphaInt
+            canvas.drawBitmap(frostBitmap, frostMatrix, iconPaint)
+            if (dxShift != 0f) canvas.translate(dxShift, 0f)
+            fillPaint.shader = null
+            val washAlpha = if (palette.isLightWallpaper) (if (isPressed) 115 else 78) else (if (isPressed) 90 else 58)
+            fillPaint.color = scaleAlpha(Color.argb(washAlpha, 255, 255, 255), alphaScale)
+            canvas.drawRect(bounds, fillPaint)
+            canvas.restore()
+        } else {
+            fillPaint.shader = null
+            val washAlpha = if (palette.isLightWallpaper) (if (isPressed) 160 else 125) else (if (isPressed) 110 else 78)
+            fillPaint.color = scaleAlpha(Color.argb(washAlpha, 255, 255, 255), alphaScale)
+            canvas.drawPath(path, fillPaint)
+        }
+        borderStrokePaint.strokeWidth = 0.95f * density
+        borderStrokePaint.shader = LinearGradient(
+            bounds.left, bounds.top, bounds.left, bounds.bottom,
+            intArrayOf(
+                Color.argb((alphaInt * 0.56f).roundToInt(), 255, 255, 255),
+                Color.argb((alphaInt * 0.16f).roundToInt(), 255, 255, 255)
+            ),
+            null,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawPath(path, borderStrokePaint)
+        borderStrokePaint.shader = null
+    }
+
+    private fun drawSingleFluidPillRow(
+        canvas: Canvas,
+        group: LockNotifAppGroup,
+        config: LockscreenConfig,
+        screenW: Float,
+        centerX: Float,
+        topY: Float,
+        pillH: Float,
+        density: Float,
+        nowMillis: Long,
+        palette: ResolvedPalette,
+        frostBitmap: Bitmap?,
+        frostMatrix: Matrix?,
+        expandP: Float,
+        dx: Float,
+        alphaScale: Float,
+        entryShiftY: Float,
+        entryScale: Float,
+        pressedTarget: NotificationHitTarget?,
+        pressScale: Float,
+        targets: MutableList<NotificationHitTarget>,
+        totalBounds: RectF
+    ) {
+        val sidePad = NotificationThemeSpec.CARD_SIDE_PADDING_DP * density
+        val columnLeft = sidePad
+        val columnRight = (screenW - sidePad).coerceAtLeast(columnLeft + 180f * density)
+        val maxRowW = columnRight - columnLeft
+        val pMorph = expandP.coerceIn(0f, 1f)
+
+        val lead = group.items.firstOrNull()
+        val quickAction = if (config.notificationShowActions && lead != null && !lead.isRedacted) {
+            lead.actions.firstOrNull { hasMeaningfulSideAction(it) }
+        } else null
+        val showSideBubble = quickAction != null && pMorph < 0.35f
+        val bubbleDia = 48f * density
+        val bubbleGap = 8f * density
+        val maxPillW = if (quickAction != null) (maxRowW - bubbleDia - bubbleGap) else maxRowW
+
+        val cleanTitle = cleanDisplayText(group.primaryTitle)
+        val cleanText = cleanDisplayText(group.primaryText)
+        val headline = if (group.isRedacted) {
+            group.appName
+        } else if (cleanTitle.isNotBlank() && cleanText.isNotBlank() &&
+            !cleanTitle.equals(cleanText, ignoreCase = true) && cleanText.length <= 24
+        ) {
+            "$cleanTitle · $cleanText"
+        } else {
+            cleanTitle.ifBlank { cleanText }.ifBlank { group.appName }
+        }
+
+        val chrono = lead?.let { formatChronometerText(it, nowMillis) }
+        val metaText = chrono ?: formatClockTime(group.latestPostTimeMs)
+
+        fluidTitlePaint.textSize = 14.2f * density
+        metaPaint.textSize = 11.2f * density
+        val titleTextW = fluidTitlePaint.measureText(headline)
+        val metaTextW = metaPaint.measureText(metaText)
+        
+        val padStart = 6f * density
+        val padEnd = 22f * density
+        val iconDia = 36f * density
+        val hasVisualIcon = !group.isRedacted && (
+            (config.notificationShowAvatars && group.items.any { it.avatarIcon != null }) ||
+                group.appIcon != null || group.smallIcon != null
+            )
+        val iconClusterW = if (hasVisualIcon) {
+            val avCount = if (config.notificationShowAvatars) {
+                group.items.mapNotNull { it.avatarIcon?.takeIf { b -> !b.isRecycled } }.distinct().take(3).size
+            } else 0
+            if (avCount >= 2) (iconDia * 0.72f) + (avCount - 1) * (iconDia * 0.72f * 0.56f) + 10f * density
+            else iconDia + 10f * density
+        } else 8f * density
+        
+        val desiredPillW = padStart + iconClusterW + max(titleTextW, metaTextW) + padEnd
+        val minPillW = (138f * density).coerceAtMost(maxPillW)
+        val basePillW = desiredPillW.coerceIn(minPillW, maxPillW)
+
+        val headerTitle = cleanDisplayText(group.appName).ifBlank { group.appName }
+        fluidTitlePaint.textSize = 14.2f * density
+        metaPaint.textSize = 11.2f * density
+        val tabTextW = max(fluidTitlePaint.measureText(headerTitle), metaPaint.measureText(metaText))
+        val headerPillW = padStart + iconDia + 10f * density + tabTextW + padEnd
+        val targetTabW = max(headerPillW, min(basePillW, maxRowW * 0.60f))
+            .coerceIn(138f * density, maxRowW * 0.62f)
+
+        val curW = basePillW + (maxRowW - basePillW) * pMorph
+        val curTabW = basePillW + (targetTabW - basePillW) * pMorph
+        val tabH = 48f * density
+        val shapeT = M3NotifPhysicsMath.windowedProgress(pMorph, 0.04f, 0.90f)
+        val extraBodyH = (pillH - 48f * density).coerceAtLeast(0f)
+
+        val pillLeft = columnLeft
+        val cardRect = RectF(pillLeft, topY, pillLeft + curW, topY + pillH)
+        val rowFullBounds = if (showSideBubble) {
+            RectF(pillLeft, topY, max(pillLeft + curW, pillLeft + basePillW + bubbleGap + bubbleDia), topY + pillH)
+        } else cardRect
+
+        if (totalBounds.isEmpty) totalBounds.set(rowFullBounds) else totalBounds.union(rowFullBounds)
+
+        val swipeFrac = if (group.isClearable && dx != 0f) (abs(dx) / (maxRowW * 0.72f)).coerceIn(0f, 1f) else 0f
+        val effectiveAlpha = (alphaScale * (1f - swipeFrac * 0.88f)).coerceIn(0f, 1f)
+        val isPressed = pressedTarget?.kind == NotificationHitKind.GROUP_CARD && pressedTarget.groupId == group.groupId
+        val totalScale = entryScale * (1f - 0.025f * swipeFrac) * (if (isPressed) pressScale else 1f)
+
+        val shapePath = Path()
+        if (shapeT < 0.05f || extraBodyH < 10f * density) {
+            val r = min(pillH, curW) / 2f
+            shapePath.addRoundRect(cardRect, r, r, Path.Direction.CW)
+        } else {
+            buildConnectedLiquidSteppedPath(
+                outPath = shapePath,
+                cardLeft = cardRect.left,
+                cardTop = cardRect.top,
+                cardRight = cardRect.right,
+                cardBottom = cardRect.bottom,
+                tabW = curTabW,
+                tabH = tabH,
+                neckGap = 5f * density * shapeT,
+                leftPinch = 8f * density * shapeT,
+                rightPinch = 5f * density * shapeT,
+                bodyCornerR = 28f * density,
+                filletR = 20f * density * shapeT
+            )
+        }
+
+        canvas.save()
+        if (dx != 0f || entryShiftY != 0f) canvas.translate(dx, entryShiftY)
+        if (totalScale != 1f) canvas.scale(totalScale, totalScale, cardRect.centerX(), cardRect.centerY())
+
+        if (palette.isLightWallpaper && palette.frostActive && effectiveAlpha > 0.35f) {
+            fillPaint.clearShadowLayer()
+            fillPaint.shader = null
+            fillPaint.color = Color.argb((effectiveAlpha * 28f).roundToInt(), 255, 255, 255)
+            fillPaint.setShadowLayer(14f * density, 0f, 0f, Color.argb((effectiveAlpha * 56f).roundToInt(), 255, 255, 255))
+            canvas.drawPath(shapePath, fillPaint)
+            fillPaint.clearShadowLayer()
+        }
+
+        drawFluidPathSurface(canvas, shapePath, cardRect, palette, frostBitmap, frostMatrix, effectiveAlpha, density, dxShift = dx, isPressed = isPressed)
+
+        val collapsedIconCy = cardRect.top + (48f * density) / 2f
+        val pillFade = (1f - M3NotifPhysicsMath.windowedProgress(pMorph, 0.0f, 0.35f)) * effectiveAlpha
+        if (pillFade > 0.02f) {
+            var textLeft = cardRect.left + 18f * density
+            if (hasVisualIcon) {
+                val drawnClusterW = drawFluidAvatarCluster(
+                    canvas = canvas,
+                    group = group,
+                    left = cardRect.left + padStart,
+                    centerY = collapsedIconCy,
+                    circleSize = iconDia,
+                    config = config,
+                    palette = palette,
+                    alphaScale = pillFade,
+                    density = density
+                )
+                textLeft = cardRect.left + padStart + drawnClusterW + 10f * density
+            }
+            val textMaxW = (cardRect.right - padEnd - textLeft).coerceAtLeast(48f * density)
+            metaPaint.textSize = 11.2f * density
+            metaPaint.color = scaleAlpha(if (chrono != null) palette.accentColor else palette.mutedInk, pillFade)
+            canvas.drawText(metaText, textLeft, cardRect.top + 19f * density, metaPaint)
+
+            fluidTitlePaint.textSize = 14.2f * density
+            fluidTitlePaint.color = scaleAlpha(palette.primaryInk, pillFade)
+            val ellipHeadline = TextUtils.ellipsize(headline, fluidTitlePaint, textMaxW, TextUtils.TruncateAt.END).toString()
+            canvas.drawText(ellipHeadline, textLeft, cardRect.top + 36.5f * density, fluidTitlePaint)
+
+            if (lead?.hasProgress == true) {
+                drawProgressBar(canvas, lead, group, textLeft, cardRect.top + pillH - 8f * density, cardRect.right - padEnd, density, nowMillis, palette, pillFade)
+            }
+        }
+
+        val steppedFade = M3NotifPhysicsMath.windowedProgress(pMorph, 0.20f, 0.85f) * effectiveAlpha
+        if (steppedFade > 0.02f) {
+            canvas.save()
+            canvas.clipPath(shapePath)
+            drawSteppedGlassContents(
+                canvas = canvas,
+                group = group,
+                config = config,
+                cardRect = cardRect,
+                tabW = curTabW,
+                tabH = tabH,
+                neckGap = 5f * density * shapeT,
+                density = density,
+                nowMillis = nowMillis,
+                palette = palette,
+                effAlpha = steppedFade,
+                dx = dx,
+                pressedTarget = pressedTarget,
+                targets = targets
+            )
+            canvas.restore()
+        }
+
+        if (showSideBubble && quickAction != null) {
+            val bLeft = cardRect.left + basePillW + bubbleGap
+            val bCy = cardRect.top + (48f * density) / 2f
+            val bRect = RectF(bLeft, bCy - bubbleDia / 2f, bLeft + bubbleDia, bCy + bubbleDia / 2f)
+            val isBubblePressed = pressedTarget?.groupId == group.groupId && pressedTarget.kind == NotificationHitKind.ACTION_PILL
+            val bubbleAlpha = effectiveAlpha * (1f - M3NotifPhysicsMath.windowedProgress(pMorph, 0.0f, 0.30f))
+            if (bubbleAlpha > 0.02f) {
+                val bPath = Path().apply { addOval(bRect, Path.Direction.CW) }
+                drawAiryDetachedGlassSurface(canvas, bPath, bRect, palette, frostBitmap, frostMatrix, bubbleAlpha, density, dxShift = dx, isPressed = isBubblePressed)
+                drawDetachedActionCircleGlyph(
+                    canvas = canvas,
+                    cx = bRect.centerX(),
+                    cy = bRect.centerY(),
+                    size = 18.5f * density,
+                    action = quickAction,
+                    tint = scaleAlpha(Color.WHITE, bubbleAlpha),
+                    density = density
+                )
+                if (dx == 0f) {
+                    val actIdx = lead!!.actions.indexOf(quickAction).coerceAtLeast(0)
+                    targets.add(NotificationHitTarget(NotificationHitKind.ACTION_PILL, bRect, group.groupId, 0, actIdx, choiceIndex = -1))
+                }
+            }
+        }
+
+        canvas.restore()
+        if (dx == 0f) {
+            if (shapeT >= 0.05f && extraBodyH >= 10f * density) {
+                val nGap = 5f * density * shapeT
+                val tabHit = RectF(cardRect.left, cardRect.top, cardRect.left + curTabW, cardRect.top + tabH + nGap)
+                val bodyHit = RectF(cardRect.left, cardRect.top + tabH + nGap, cardRect.right, cardRect.bottom)
+                targets.add(NotificationHitTarget(NotificationHitKind.GROUP_CARD, tabHit, groupId = group.groupId))
+                targets.add(NotificationHitTarget(NotificationHitKind.GROUP_CARD, bodyHit, groupId = group.groupId))
+            } else {
+                targets.add(NotificationHitTarget(NotificationHitKind.GROUP_CARD, RectF(cardRect), groupId = group.groupId))
+            }
+        }
+    }
+
+    private fun drawSteppedGlassContents(
+        canvas: Canvas,
+        group: LockNotifAppGroup,
+        config: LockscreenConfig,
+        cardRect: RectF,
+        tabW: Float,
+        tabH: Float,
+        neckGap: Float,
+        density: Float,
+        nowMillis: Long,
+        palette: ResolvedPalette,
+        effAlpha: Float,
+        dx: Float,
+        pressedTarget: NotificationHitTarget?,
+        targets: MutableList<NotificationHitTarget>
+    ) {
+        val cardW = cardRect.width()
+        val lead = group.items.firstOrNull()
+        val headerTitle = cleanDisplayText(group.appName).ifBlank { group.appName }
+        val timeStr = lead?.let { formatChronometerText(it, nowMillis) } ?: formatClockTime(group.latestPostTimeMs)
+        
+        val badgeSz = 36f * density
+        val tabPad = (tabH - badgeSz) * 0.5f
+        val badgeCx = cardRect.left + tabPad + badgeSz / 2f
+        val badgeCy = cardRect.top + tabH / 2f
+        val av = if (config.notificationShowAvatars && !group.isRedacted) (group.avatarIcon ?: lead?.avatarIcon)?.takeIf { !it.isRecycled } else null
+        val appBmp = group.appIcon?.takeIf { !it.isRecycled }
+        val tabIcon = av ?: if (config.notificationColoredIcons) appBmp else null
+        if (tabIcon != null) {
+            val dst = RectF(badgeCx - badgeSz / 2f, badgeCy - badgeSz / 2f, badgeCx + badgeSz / 2f, badgeCy + badgeSz / 2f)
+            clipPath.rewind(); clipPath.addOval(dst, Path.Direction.CW)
+            canvas.save(); canvas.clipPath(clipPath)
+            iconPaint.colorFilter = null; iconPaint.alpha = (255 * effAlpha).roundToInt().coerceIn(0, 255)
+            canvas.drawBitmap(tabIcon, null, dst, iconPaint)
+            canvas.restore()
+        } else {
+            val gCol = if (palette.glowColor != 0) palette.glowColor else palette.accentColor
+            val c1 = Color.argb((210 * effAlpha).roundToInt(), ((Color.red(gCol) + 255) / 2), ((Color.green(gCol) + 255) / 2), ((Color.blue(gCol) + 255) / 2))
+            val c2 = Color.argb((210 * effAlpha).roundToInt(), Color.red(gCol), Color.green(gCol), Color.blue(gCol))
+            fillPaint.clearShadowLayer()
+            fillPaint.shader = LinearGradient(badgeCx - badgeSz / 2f, badgeCy - badgeSz / 2f, badgeCx + badgeSz / 2f, badgeCy + badgeSz / 2f, c1, c2, Shader.TileMode.CLAMP)
+            canvas.drawCircle(badgeCx, badgeCy, badgeSz / 2f, fillPaint)
+            fillPaint.shader = null
+            badgeTextPaint.textSize = 12f * density
+            badgeTextPaint.textAlign = Paint.Align.CENTER
+            badgeTextPaint.color = scaleAlpha(Color.WHITE, effAlpha)
+            val mono = extractMonogram(group.primaryTitle, group.appName)
+            val my = badgeCy - (badgeTextPaint.descent() + badgeTextPaint.ascent()) / 2f
+            canvas.drawText(mono, badgeCx, my, badgeTextPaint)
+        }
+
+        val tabTextLeft = cardRect.left + tabPad + badgeSz + 10f * density
+        val tabTextMaxW = (cardRect.left + tabW - 18f * density - tabTextLeft).coerceAtLeast(36f * density)
+        metaPaint.textSize = 11.2f * density
+        metaPaint.color = scaleAlpha(if (lead?.usesChronometer == true) palette.accentColor else palette.mutedInk, effAlpha)
+        canvas.drawText(timeStr, tabTextLeft, cardRect.top + 19f * density, metaPaint)
+        fluidTitlePaint.textSize = 14.2f * density
+        fluidTitlePaint.color = scaleAlpha(palette.primaryInk, effAlpha)
+        canvas.drawText(TextUtils.ellipsize(headerTitle, fluidTitlePaint, tabTextMaxW, TextUtils.TruncateAt.END).toString(), tabTextLeft, cardRect.top + 36.5f * density, fluidTitlePaint)
+
+        val bodyTop = cardRect.top + tabH + neckGap
+        val bodyPadH = 18f * density
+        val pic = if (!group.isRedacted) (group.pictureBitmap ?: lead?.pictureBitmap)?.takeIf { !it.isRecycled } else null
+        val previewW = if (pic != null) (cardW * 0.35f).coerceIn(84f * density, 122f * density) else 0f
+        val bodyRight = if (pic != null) (cardRect.right - bodyPadH - previewW - 12f * density) else (cardRect.right - bodyPadH)
+        val bodyTextLeft = cardRect.left + bodyPadH
+
+        if (pic != null) {
+            val pRect = RectF(cardRect.right - bodyPadH - previewW, bodyTop + 10f * density, cardRect.right - bodyPadH, cardRect.bottom - 14f * density)
+            drawCenterCroppedPicture(canvas, pic, pRect, 18f * density, (255 * effAlpha).roundToInt().coerceIn(0, 255))
+        }
+
+        val headline = cleanDisplayText(if (group.isRedacted) "Sensitive content hidden" else group.primaryTitle.ifBlank { group.appName })
+            .ifBlank { group.appName }
+        val subline = cleanDisplayText(if (group.isRedacted) {
+            if (group.count > 1) "${group.count} new notifications" else "Unlock to view"
+        } else {
+            group.primaryText
+        })
+
+        var contentY = bodyTop + 12f * density
+        val bodyMaxW = (bodyRight - bodyTextLeft).toInt().coerceAtLeast((80f * density).toInt())
+
+        fluidTitlePaint.textSize = 16f * density
+        fluidTitlePaint.color = scaleAlpha(palette.primaryInk, effAlpha)
+        val titleLayout = StaticLayout.Builder.obtain(headline, 0, headline.length, fluidTitlePaint, bodyMaxW)
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setLineSpacing(0f, 1.05f)
+            .setIncludePad(false)
+            .setMaxLines(2)
+            .setEllipsize(TextUtils.TruncateAt.END)
+            .build()
+        canvas.save()
+        canvas.translate(bodyTextLeft, contentY)
+        titleLayout.draw(canvas)
+        canvas.restore()
+        contentY += titleLayout.height
+
+        if (subline.isNotBlank() && !subline.equals(headline, ignoreCase = true)) {
+            contentY += 4f * density
+            bodyPaint.textSize = 12.8f * density
+            bodyPaint.color = scaleAlpha(palette.secondaryInk, effAlpha)
+            val subLayout = buildBodyLayout(subline, bodyMaxW, maxLines = 2)
+            canvas.save()
+            canvas.translate(bodyTextLeft, contentY)
+            subLayout.draw(canvas)
+            canvas.restore()
+            contentY += subLayout.height
+        }
+
+        if (lead?.hasProgress == true) {
+            contentY += 8f * density
+            drawProgressBar(canvas, lead, group, bodyTextLeft, contentY, bodyRight, density, nowMillis, palette, effAlpha)
+            contentY += 8f * density
+        }
+
+        if (group.count > 1) {
+            contentY += 6f * density
+            group.items.drop(1).take(2).forEach { msg ->
+                bodyPaint.textSize = 12.4f * density
+                bodyPaint.color = scaleAlpha(palette.mutedInk, effAlpha)
+                val line = if (msg.isRedacted) "Hidden message" else cleanDisplayText("${msg.title}: ${msg.text}").trim(':', ' ')
+                canvas.drawText(TextUtils.ellipsize(line, bodyPaint, bodyMaxW.toFloat(), TextUtils.TruncateAt.END).toString(), bodyTextLeft, contentY + 11f * density, bodyPaint)
+                contentY += 20f * density
+            }
+        }
+
+        if (config.notificationShowActions && lead != null && !lead.isRedacted && lead.actions.isNotEmpty()) {
+            val actTop = max(contentY + 8f * density, cardRect.bottom - 36f * density)
+            val actTargets = drawFluidGlassActionPills(
+                canvas, lead.actions, group.groupId, 0,
+                bodyTextLeft, bodyRight, actTop, density, palette, effAlpha, pressedTarget
+            )
+            if (dx == 0f) targets.addAll(actTargets)
+        }
+    }
+
+    private fun drawFluidGlassActionPills(
+        canvas: Canvas,
+        actions: List<LockNotifAction>,
+        groupId: String,
+        messageIdx: Int,
+        startX: Float,
+        maxRightX: Float,
+        topY: Float,
+        density: Float,
+        palette: ResolvedPalette,
+        alphaScale: Float,
+        pressedTarget: NotificationHitTarget?
+    ): List<NotificationHitTarget> {
+        val out = mutableListOf<NotificationHitTarget>()
+        val pillH = 27f * density
+        val padH = 13f * density
+        val gap = 8f * density
+        var cx = startX
+
+        fluidTitlePaint.textSize = 11.8f * density
+        actions.take(3).forEachIndexed { idx, action ->
+            val label = TextUtils.ellipsize(action.title, fluidTitlePaint, 110f * density, TextUtils.TruncateAt.END).toString()
+            val labelW = fluidTitlePaint.measureText(label)
+            val pillW = labelW + padH * 2f
+            if (cx + pillW > maxRightX) return@forEachIndexed
+
+            val pillRect = RectF(cx, topY, cx + pillW, topY + pillH)
+            val isPressed = pressedTarget?.kind == NotificationHitKind.ACTION_PILL &&
+                pressedTarget.groupId == groupId && pressedTarget.actionIndex == idx && pressedTarget.choiceIndex == -1
+
+            val fillAlpha = if (palette.isLightWallpaper) (if (isPressed) 165 else 120) else (if (isPressed) 74 else 42)
+            val rimAlpha = if (palette.isLightWallpaper) (if (isPressed) 220 else 175) else (if (isPressed) 140 else 86)
+
+            fillPaint.clearShadowLayer()
+            fillPaint.shader = null
+            fillPaint.color = scaleAlpha(Color.argb(fillAlpha, 255, 255, 255), alphaScale)
+            canvas.drawRoundRect(pillRect, pillH / 2f, pillH / 2f, fillPaint)
+
+            borderStrokePaint.shader = null
+            borderStrokePaint.strokeWidth = 0.85f * density
+            borderStrokePaint.color = scaleAlpha(Color.argb(rimAlpha, 255, 255, 255), alphaScale)
+            canvas.drawRoundRect(pillRect, pillH / 2f, pillH / 2f, borderStrokePaint)
+
+            fluidTitlePaint.color = scaleAlpha(palette.primaryInk, alphaScale)
+            val ty = pillRect.centerY() - (fluidTitlePaint.descent() + fluidTitlePaint.ascent()) / 2f
+            canvas.drawText(label, pillRect.left + padH, ty, fluidTitlePaint)
+
+            out.add(NotificationHitTarget(NotificationHitKind.ACTION_PILL, pillRect, groupId, messageIdx, idx, choiceIndex = -1))
+            cx += pillW + gap
+        }
+        return out
+    }
+
+    private fun drawCapsulePills(
+        canvas: Canvas,
+        groups: List<LockNotifAppGroup>,
+        config: LockscreenConfig,
+        screenW: Float,
+        topY: Float,
+        maxBottomY: Float,
+        density: Float,
+        nowMillis: Long,
+        palette: ResolvedPalette,
+        frostBitmap: Bitmap?,
+        frostMatrix: Matrix?,
+        expandedGroupId: String?,
+        collapsingGroupId: String?,
+        expandProgress: Float,
+        swipingGroupId: String?,
+        swipeOffsetPx: Float,
+        dismissingGroupId: String?,
+        dismissCollapseScale: Float,
+        pressedTarget: NotificationHitTarget?,
+        pressScale: Float,
+        newGroupIds: Set<String>,
+        entryProgress: Float
+    ): NotificationHitLayout {
+        val centerX = screenW / 2f
+        val sidePad = NotificationThemeSpec.CARD_SIDE_PADDING_DP * density
+        val cardW = (screenW - sidePad * 2f).coerceAtLeast(180f * density)
+        val maxCards = config.notificationMaxCards.coerceIn(1, 5)
+        val pillGap = 10f * density
+        val footerReserve = if (groups.size > maxCards || (groups.size > 1 && groups.any { it.isClearable })) 54f * density else 0f
+
+        val targets = mutableListOf<NotificationHitTarget>()
+        val totalBounds = RectF()
+        var cursorY = topY
+        var renderedCount = 0
+
+        for (group in groups) {
+            if (renderedCount >= maxCards) break
+            val expP = when (group.groupId) {
+                expandedGroupId -> expandProgress.coerceIn(0f, 1f)
+                collapsingGroupId -> if (expandedGroupId != null) (1f - expandProgress).coerceIn(0f, 1f) else expandProgress.coerceIn(0f, 1f)
+                else -> 0f
+            }
+            var pillH = measureFluidPillHeightPx(group, config, density, expP, cardW)
+            if (group.groupId == dismissingGroupId) {
+                cursorY += (pillH + pillGap) * dismissCollapseScale.coerceIn(0f, 1f)
+                renderedCount++
+                continue
+            }
+            val avail = maxBottomY - footerReserve - cursorY
+            if (cursorY + pillH > maxBottomY - footerReserve) {
+                if (renderedCount == 0 && avail >= 48f * density) pillH = avail else break
+            }
+
+            val isSwiping = group.groupId == swipingGroupId
+            val dx = if (isSwiping) {
+                if (group.isClearable) swipeOffsetPx else M3NotifPhysicsMath.rubberBand(swipeOffsetPx, 52f * density)
+            } else 0f
+            val entrySpatial = if (newGroupIds.contains(group.groupId)) {
+                M3NotifPhysicsMath.staggerProgress(entryProgress.coerceIn(0f, 1.05f), renderedCount, min(groups.size, maxCards), spread = 0.24f)
+            } else 1f
+
+            drawSingleFluidPillRow(
+                canvas = canvas,
+                group = group,
+                config = config,
+                screenW = screenW,
+                centerX = centerX,
+                topY = cursorY,
+                pillH = pillH,
+                density = density,
+                nowMillis = nowMillis,
+                palette = palette,
+                frostBitmap = frostBitmap,
+                frostMatrix = frostMatrix,
+                expandP = expP,
+                dx = dx,
+                alphaScale = entrySpatial.coerceIn(0f, 1f),
+                entryShiftY = (1f - entrySpatial) * (-12f * density),
+                entryScale = 0.94f + 0.06f * entrySpatial,
+                pressedTarget = pressedTarget,
+                pressScale = pressScale,
+                targets = targets,
+                totalBounds = totalBounds
+            )
+
+            cursorY += pillH + pillGap
+            renderedCount++
+        }
+
+        appendFooterRow(canvas, groups, renderedCount, cursorY, maxBottomY, screenW, density, palette, frostBitmap, frostMatrix, pressedTarget, totalBounds, targets)
+        return NotificationHitLayout(totalBounds = totalBounds, targets = targets)
+    }
+
+    private fun drawFluidStepped(
+        canvas: Canvas,
+        groups: List<LockNotifAppGroup>,
+        config: LockscreenConfig,
+        screenW: Float,
+        topY: Float,
+        maxBottomY: Float,
+        density: Float,
+        nowMillis: Long,
+        palette: ResolvedPalette,
+        frostBitmap: Bitmap?,
+        frostMatrix: Matrix?,
+        expandedGroupId: String?,
+        collapsingGroupId: String?,
+        expandProgress: Float,
+        swipingGroupId: String?,
+        swipeOffsetPx: Float,
+        dismissingGroupId: String?,
+        dismissCollapseScale: Float,
+        pressedTarget: NotificationHitTarget?,
+        pressScale: Float,
+        newGroupIds: Set<String>,
+        entryProgress: Float
+    ): NotificationHitLayout {
+        val sidePad = NotificationThemeSpec.CARD_SIDE_PADDING_DP * density
+        val cardLeft = sidePad
+        val cardRight = (screenW - sidePad).coerceAtLeast(cardLeft + 180f * density)
+        val cardW = cardRight - cardLeft
+        val centerX = screenW / 2f
+        val maxCards = config.notificationMaxCards.coerceIn(1, 5)
+        val gap = 10f * density
+        val footerReserve = if (groups.size > maxCards || (groups.size > 1 && groups.any { it.isClearable })) 54f * density else 0f
+
+        val targets = mutableListOf<NotificationHitTarget>()
+        val totalBounds = RectF()
+        var cursorY = topY
+        var renderedCount = 0
+
+        for ((idx, group) in groups.withIndex()) {
+            if (renderedCount >= maxCards) break
+            val expP = when (group.groupId) {
+                expandedGroupId -> expandProgress.coerceIn(0f, 1f)
+                collapsingGroupId -> if (expandedGroupId != null) (1f - expandProgress).coerceIn(0f, 1f) else expandProgress.coerceIn(0f, 1f)
+                else -> 0f
+            }
+
+            if (idx > 0) {
+                var pillH = measureFluidPillHeightPx(group, config, density, expP, cardW)
+                if (group.groupId == dismissingGroupId) {
+                    cursorY += (pillH + gap) * dismissCollapseScale.coerceIn(0f, 1f)
+                    renderedCount++
+                    continue
+                }
+                val avail = maxBottomY - footerReserve - cursorY
+                if (cursorY + pillH > maxBottomY - footerReserve) {
+                    if (avail >= 54f * density) pillH = avail else break
+                }
+
+                val isSwiping = group.groupId == swipingGroupId
+                val dx = if (isSwiping) {
+                    if (group.isClearable) swipeOffsetPx else M3NotifPhysicsMath.rubberBand(swipeOffsetPx, 52f * density)
+                } else 0f
+                val entrySpatial = if (newGroupIds.contains(group.groupId)) {
+                    M3NotifPhysicsMath.staggerProgress(entryProgress.coerceIn(0f, 1.05f), renderedCount, min(groups.size, maxCards), spread = 0.24f)
+                } else 1f
+
+                drawSingleFluidPillRow(
+                    canvas, group, config, screenW, centerX, cursorY, pillH, density, nowMillis,
+                    palette, frostBitmap, frostMatrix, expP, dx, entrySpatial.coerceIn(0f, 1f),
+                    (1f - entrySpatial) * (-12f * density), 0.94f + 0.06f * entrySpatial,
+                    pressedTarget, pressScale, targets, totalBounds
+                )
+                cursorY += pillH + gap
+                renderedCount++
+                continue
+            }
+
+            var cardH = measureSteppedCardHeightPx(group, cardW, config, density, expP)
+            if (group.groupId == dismissingGroupId) {
+                cursorY += (cardH + gap) * dismissCollapseScale.coerceIn(0f, 1f)
+                renderedCount++
+                continue
+            }
+            val availForCards = maxBottomY - footerReserve - cursorY
+            if (cursorY + cardH > maxBottomY - footerReserve) {
+                if (availForCards >= 106f * density) cardH = availForCards else break
+            }
+
+            val isSwiping = group.groupId == swipingGroupId
+            val dx = if (isSwiping) {
+                if (group.isClearable) swipeOffsetPx else M3NotifPhysicsMath.rubberBand(swipeOffsetPx, 52f * density)
+            } else 0f
+            val entrySpatial = if (newGroupIds.contains(group.groupId)) {
+                M3NotifPhysicsMath.staggerProgress(entryProgress.coerceIn(0f, 1.05f), 0, min(groups.size, maxCards), spread = 0.24f)
+            } else 1f
+
+            drawSteppedGlassCard(
+                canvas = canvas,
+                group = group,
+                config = config,
+                cardLeft = cardLeft,
+                cardRight = cardRight,
+                topY = cursorY,
+                cardH = cardH,
+                density = density,
+                nowMillis = nowMillis,
+                palette = palette,
+                frostBitmap = frostBitmap,
+                frostMatrix = frostMatrix,
+                expP = expP,
+                dx = dx,
+                alphaScale = entrySpatial.coerceIn(0f, 1f),
+                entryShiftY = (1f - entrySpatial) * (-12f * density),
+                entryScale = 0.94f + 0.06f * entrySpatial,
+                pressedTarget = pressedTarget,
+                pressScale = pressScale,
+                targets = targets,
+                totalBounds = totalBounds
+            )
+
+            cursorY += cardH + gap
+            renderedCount++
+        }
+
+        appendFooterRow(canvas, groups, renderedCount, cursorY, maxBottomY, screenW, density, palette, frostBitmap, frostMatrix, pressedTarget, totalBounds, targets)
+        return NotificationHitLayout(totalBounds = totalBounds, targets = targets)
+    }
+
+    private fun drawSteppedGlassCard(
+        canvas: Canvas,
+        group: LockNotifAppGroup,
+        config: LockscreenConfig,
+        cardLeft: Float,
+        cardRight: Float,
+        topY: Float,
+        cardH: Float,
+        density: Float,
+        nowMillis: Long,
+        palette: ResolvedPalette,
+        frostBitmap: Bitmap?,
+        frostMatrix: Matrix?,
+        expP: Float,
+        dx: Float,
+        alphaScale: Float,
+        entryShiftY: Float,
+        entryScale: Float,
+        pressedTarget: NotificationHitTarget?,
+        pressScale: Float,
+        targets: MutableList<NotificationHitTarget>,
+        totalBounds: RectF
+    ) {
+        val cardW = cardRight - cardLeft
+        val swipeFrac = if (group.isClearable && dx != 0f) (abs(dx) / (cardW * 0.72f)).coerceIn(0f, 1f) else 0f
+        val effAlpha = (alphaScale * (1f - swipeFrac * 0.88f)).coerceIn(0f, 1f)
+        val cardRect = RectF(cardLeft, topY, cardRight, topY + cardH)
+        if (totalBounds.isEmpty) totalBounds.set(cardRect) else totalBounds.union(cardRect)
+
+        val lead = group.items.firstOrNull()
+        val tabH = 48f * density
+        val neckGap = 5f * density
+        val headerTitle = cleanDisplayText(group.appName).ifBlank { group.appName }
+        val timeStr = lead?.let { formatChronometerText(it, nowMillis) } ?: formatClockTime(group.latestPostTimeMs)
+        
+        fluidTitlePaint.textSize = 14.2f * density
+        metaPaint.textSize = 11.2f * density
+        val tabTextW = max(fluidTitlePaint.measureText(headerTitle), metaPaint.measureText(timeStr))
+        val tabW = (6f * density + 36f * density + 10f * density + tabTextW + 22f * density)
+            .coerceIn(138f * density, cardW * 0.62f)
+
+        val isPressed = pressedTarget?.kind == NotificationHitKind.GROUP_CARD && pressedTarget.groupId == group.groupId
+        val totalScale = entryScale * (1f - 0.025f * swipeFrac) * (if (isPressed) pressScale else 1f)
+
+        val steppedPath = Path()
+        buildConnectedLiquidSteppedPath(
+            outPath = steppedPath,
+            cardLeft = cardRect.left,
+            cardTop = cardRect.top,
+            cardRight = cardRect.right,
+            cardBottom = cardRect.bottom,
+            tabW = tabW,
+            tabH = tabH,
+            neckGap = neckGap,
+            leftPinch = 8f * density,
+            rightPinch = 5f * density,
+            bodyCornerR = 28f * density,
+            filletR = 20f * density
+        )
+
+        canvas.save()
+        if (dx != 0f || entryShiftY != 0f) canvas.translate(dx, entryShiftY)
+        if (totalScale != 1f) canvas.scale(totalScale, totalScale, cardRect.centerX(), cardRect.centerY())
+
+        drawFluidPathSurface(canvas, steppedPath, cardRect, palette, frostBitmap, frostMatrix, effAlpha, density, dxShift = dx, isPressed = isPressed)
+        drawSteppedGlassContents(
+            canvas = canvas,
+            group = group,
+            config = config,
+            cardRect = cardRect,
+            tabW = tabW,
+            tabH = tabH,
+            neckGap = neckGap,
+            density = density,
+            nowMillis = nowMillis,
+            palette = palette,
+            effAlpha = effAlpha,
+            dx = dx,
+            pressedTarget = pressedTarget,
+            targets = targets
+        )
+
+        canvas.restore()
+        if (dx == 0f) {
+            val tabHit = RectF(cardRect.left, cardRect.top, cardRect.left + tabW, cardRect.top + tabH + neckGap)
+            val bodyHit = RectF(cardRect.left, cardRect.top + tabH + neckGap, cardRect.right, cardRect.bottom)
+            targets.add(NotificationHitTarget(NotificationHitKind.GROUP_CARD, tabHit, groupId = group.groupId))
+            targets.add(NotificationHitTarget(NotificationHitKind.GROUP_CARD, bodyHit, groupId = group.groupId))
+        }
+    }
+
+    private fun drawFooterFluidSurface(
+        canvas: Canvas,
+        rect: RectF,
+        cornerR: Float,
+        palette: ResolvedPalette,
+        frostBitmap: Bitmap?,
+        frostMatrix: Matrix?,
+        density: Float,
+        isPressed: Boolean
+    ) {
+        val fPath = Path().apply { addRoundRect(rect, cornerR, cornerR, Path.Direction.CW) }
+        if (palette.isLightWallpaper && palette.frostActive) {
+            fillPaint.clearShadowLayer()
+            fillPaint.shader = null
+            fillPaint.color = Color.argb(24, 255, 255, 255)
+            fillPaint.setShadowLayer(12f * density, 0f, 2f * density, Color.argb(48, 255, 255, 255))
+            canvas.drawPath(fPath, fillPaint)
+            fillPaint.clearShadowLayer()
+        } else if (Color.alpha(palette.shadowColor) > 0) {
+            fillPaint.color = Color.argb(14, 0, 0, 0)
+            fillPaint.setShadowLayer(12f * density, 0f, 3f * density, palette.shadowColor)
+            canvas.drawPath(fPath, fillPaint)
+            fillPaint.clearShadowLayer()
+        }
+
+        if (palette.frostActive && frostBitmap != null && !frostBitmap.isRecycled && frostMatrix != null) {
+            canvas.save()
+            canvas.clipPath(fPath)
+            iconPaint.colorFilter = null
+            iconPaint.alpha = 248
+            canvas.drawBitmap(frostBitmap, frostMatrix, iconPaint)
+            fillPaint.shader = null
+            val washA = if (palette.isLightWallpaper) (if (isPressed) 198 else 160) else (if (isPressed) 136 else 102)
+            fillPaint.color = Color.argb(washA, Color.red(palette.surfaceColor), Color.green(palette.surfaceColor), Color.blue(palette.surfaceColor))
+            canvas.drawRect(rect, fillPaint)
+            val sheenA = if (palette.isLightWallpaper) 70 else 36
+            fillPaint.shader = LinearGradient(
+                rect.left, rect.top, rect.left, rect.bottom,
+                intArrayOf(Color.argb(sheenA, 255, 255, 255), Color.TRANSPARENT),
+                null, Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(rect, fillPaint)
+            fillPaint.shader = null
+            canvas.restore()
+        } else {
+            fillPaint.shader = null
+            val solidA = if (palette.isLightWallpaper) (if (isPressed) 235 else 214) else (if (isPressed) 225 else 205)
+            fillPaint.color = Color.argb(solidA, Color.red(palette.surfaceColor), Color.green(palette.surfaceColor), Color.blue(palette.surfaceColor))
+            canvas.drawPath(fPath, fillPaint)
+        }
+        borderStrokePaint.strokeWidth = 1.0f * density
+        val rimTop = if (palette.isLightWallpaper) 185 else 105
+        val rimBot = if (palette.isLightWallpaper) 60 else 32
+        borderStrokePaint.shader = LinearGradient(
+            rect.left, rect.top, rect.left, rect.bottom,
+            intArrayOf(Color.argb(rimTop, 255, 255, 255), Color.argb(rimBot, 255, 255, 255)),
+            null, Shader.TileMode.CLAMP
+        )
+        canvas.drawPath(fPath, borderStrokePaint)
+        borderStrokePaint.shader = null
+    }
+
+    private fun appendFooterRow(
+        canvas: Canvas,
+        groups: List<LockNotifAppGroup>,
+        renderedCount: Int,
+        cursorY: Float,
+        maxBottomY: Float,
+        screenW: Float,
+        density: Float,
+        palette: ResolvedPalette,
+        frostBitmap: Bitmap?,
+        frostMatrix: Matrix?,
+        pressedTarget: NotificationHitTarget?,
+        totalBounds: RectF,
+        targets: MutableList<NotificationHitTarget>
+    ) {
+        val remainingGroups = if (renderedCount < groups.size) groups.drop(renderedCount) else emptyList()
+        val remainingApps = remainingGroups.size
+        val showClearAll = groups.size > 1 && groups.any { it.isClearable }
+        val pillH = 42f * density
+        val rowY = cursorY + 2f * density
+        if ((remainingApps > 0 || showClearAll) && rowY + pillH <= maxBottomY) {
+            val pillGap = 10f * density
+            fluidTitlePaint.textSize = 13.2f * density
+
+            val moreIcons = remainingGroups.take(3)
+            val miniIconSz = 22f * density
+            val miniStep = 12f * density
+            val moreClusterW = if (moreIcons.isNotEmpty()) miniIconSz + (moreIcons.size - 1) * miniStep else 0f
             val moreLabel = if (remainingApps > 0) "+$remainingApps more" else null
-            val clearLabel = if (hasClearable) "Clear all" else null
-            val moreW = if (moreLabel != null) metaPaint.measureText(moreLabel) + padH * 2f else 0f
-            val clearW = if (clearLabel != null) metaPaint.measureText(clearLabel) + padH * 2f else 0f
+            val morePadStart = 10f * density
+            val morePadEnd = 16f * density
+            val moreW = if (moreLabel != null) {
+                morePadStart + moreClusterW + (if (moreClusterW > 0f) 8f * density else 0f) + fluidTitlePaint.measureText(moreLabel) + morePadEnd
+            } else 0f
+
+            val clearLabel = if (showClearAll) "Clear all" else null
+            val wellSz = 28f * density
+            val clearPadStart = (pillH - wellSz) * 0.5f
+            val clearPadEnd = 16f * density
+            val clearW = if (clearLabel != null) {
+                clearPadStart + wellSz + 8f * density + fluidTitlePaint.measureText(clearLabel) + clearPadEnd
+            } else 0f
+
             val totalRowW = moreW + clearW + if (moreLabel != null && clearLabel != null) pillGap else 0f
             var px = (screenW / 2f) - (totalRowW / 2f)
 
             if (moreLabel != null) {
-                val moreRect = RectF(px, cursorY, px + moreW, cursorY + pillH)
+                val moreRect = RectF(px, rowY, px + moreW, rowY + pillH)
                 val isMorePressed = pressedTarget?.kind == NotificationHitKind.ICONS_CONTAINER
                 canvas.save()
                 if (isMorePressed) canvas.scale(0.95f, 0.95f, moreRect.centerX(), moreRect.centerY())
-                drawSurfaceRect(canvas, moreRect, pillH / 2f, palette, frostBitmap, frostMatrix, 0.92f, density, isPressed = isMorePressed)
-                metaPaint.color = palette.primaryInk
-                val ty = moreRect.centerY() - (metaPaint.descent() + metaPaint.ascent()) / 2f
-                canvas.drawText(moreLabel, moreRect.left + padH, ty, metaPaint)
+                drawFooterFluidSurface(canvas, moreRect, pillH / 2f, palette, frostBitmap, frostMatrix, density, isMorePressed)
+
+                val clusterLeft = moreRect.left + morePadStart
+                val cy = moreRect.centerY()
+                moreIcons.forEachIndexed { idx, ov ->
+                    val cx = clusterLeft + miniIconSz / 2f + idx * miniStep
+                    val dst = RectF(cx - miniIconSz / 2f, cy - miniIconSz / 2f, cx + miniIconSz / 2f, cy + miniIconSz / 2f)
+                    fillPaint.clearShadowLayer()
+                    fillPaint.shader = null
+                    fillPaint.color = Color.argb(if (palette.isLightWallpaper) 220 else 160, Color.red(palette.surfaceColor), Color.green(palette.surfaceColor), Color.blue(palette.surfaceColor))
+                    canvas.drawCircle(cx, cy, miniIconSz / 2f + 1.4f * density, fillPaint)
+
+                    val bmp = ov.appIcon?.takeIf { !it.isRecycled }
+                    if (bmp != null) {
+                        clipPath.rewind(); clipPath.addOval(dst, Path.Direction.CW)
+                        canvas.save(); canvas.clipPath(clipPath)
+                        iconPaint.colorFilter = null; iconPaint.alpha = 255
+                        canvas.drawBitmap(bmp, null, dst, iconPaint)
+                        canvas.restore()
+                    } else {
+                        fillPaint.color = if (ov.accentColor != 0 && ov.accentColor != Color.WHITE) ov.accentColor else palette.accentColor
+                        canvas.drawCircle(cx, cy, miniIconSz / 2f, fillPaint)
+                        drawMonochromeAppGlyph(canvas, ov, dst.left + 4f * density, dst.top + 4f * density, miniIconSz - 8f * density, Color.WHITE, density, Color.TRANSPARENT)
+                    }
+                }
+
+                fluidTitlePaint.color = palette.primaryInk
+                val textX = clusterLeft + moreClusterW + (if (moreClusterW > 0f) 8f * density else 0f)
+                val ty = moreRect.centerY() - (fluidTitlePaint.descent() + fluidTitlePaint.ascent()) / 2f
+                canvas.drawText(moreLabel, textX, ty, fluidTitlePaint)
                 canvas.restore()
                 totalBounds.union(moreRect)
                 targets.add(NotificationHitTarget(NotificationHitKind.ICONS_CONTAINER, moreRect))
@@ -2513,21 +4068,44 @@ object NotificationKitRenderer {
             }
 
             if (clearLabel != null) {
-                val clearRect = RectF(px, cursorY, px + clearW, cursorY + pillH)
+                val clearRect = RectF(px, rowY, px + clearW, rowY + pillH)
                 val isClearPressed = pressedTarget?.kind == NotificationHitKind.CLEAR_ALL
                 canvas.save()
                 if (isClearPressed) canvas.scale(0.95f, 0.95f, clearRect.centerX(), clearRect.centerY())
-                drawSurfaceRect(canvas, clearRect, pillH / 2f, palette, frostBitmap, frostMatrix, 0.92f, density, isPressed = isClearPressed)
-                metaPaint.color = palette.primaryInk
-                val ty = clearRect.centerY() - (metaPaint.descent() + metaPaint.ascent()) / 2f
-                canvas.drawText(clearLabel, clearRect.left + padH, ty, metaPaint)
+                drawFooterFluidSurface(canvas, clearRect, pillH / 2f, palette, frostBitmap, frostMatrix, density, isClearPressed)
+                
+                val wellCx = clearRect.left + clearPadStart + wellSz / 2f
+                val wellCy = clearRect.centerY()
+                fillPaint.clearShadowLayer()
+                fillPaint.shader = null
+                fillPaint.color = if (palette.isLightWallpaper) {
+                    Color.argb(120, 255, 255, 255)
+                } else {
+                    Color.argb(38, 255, 255, 255)
+                }
+                canvas.drawCircle(wellCx, wellCy, wellSz / 2f, fillPaint)
+                
+                val glyphSz = 14f * density
+                val u = glyphSz / 24f
+                glyphStrokePaint.clearShadowLayer()
+                glyphStrokePaint.color = palette.primaryInk
+                glyphStrokePaint.strokeWidth = 1.85f * density
+                canvas.save()
+                canvas.translate(wellCx - glyphSz / 2f, wellCy - glyphSz / 2f)
+                canvas.drawLine(5f * u, 7f * u, 19f * u, 7f * u, glyphStrokePaint)
+                canvas.drawLine(7f * u, 12f * u, 17f * u, 12f * u, glyphStrokePaint)
+                canvas.drawLine(9.5f * u, 17f * u, 14.5f * u, 17f * u, glyphStrokePaint)
+                canvas.restore()
+
+                fluidTitlePaint.color = palette.primaryInk
+                val textX = clearRect.left + clearPadStart + wellSz + 8f * density
+                val ty = clearRect.centerY() - (fluidTitlePaint.descent() + fluidTitlePaint.ascent()) / 2f
+                canvas.drawText(clearLabel, textX, ty, fluidTitlePaint)
                 canvas.restore()
                 totalBounds.union(clearRect)
                 targets.add(NotificationHitTarget(NotificationHitKind.CLEAR_ALL, clearRect))
             }
         }
-
-        return NotificationHitLayout(totalBounds = totalBounds, targets = targets)
     }
 
     private fun drawProgressBar(

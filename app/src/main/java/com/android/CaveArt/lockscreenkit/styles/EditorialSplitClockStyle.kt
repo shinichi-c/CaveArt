@@ -70,7 +70,8 @@ class EditorialSplitClockStyle : BaseClockStyle() {
         val effScale = styleScale + (collapsedScale - styleScale) * ctx.notificationProgress
         val shrink = 1f - (0.32f * ctx.notificationProgress)
         val digitPx = 124f * ctx.density * effScale * shrink
-        val overlap = config.getFloat(id, "overlap", -0.14f)
+        val rawOverlap = config.getFloat(id, "overlap", -0.14f)
+        val overlap = if (ctx.notificationProgress > 0.02f) max(rawOverlap, -0.14f + 0.12f * ctx.notificationProgress) else rawOverlap
         val align = config.getString(id, "align", "stagger")
         val rowStep = digitPx * (0.86f + overlap)
         val datePillTotalH = 46f * ctx.density * shrink
@@ -109,7 +110,8 @@ class EditorialSplitClockStyle : BaseClockStyle() {
         val effScale = styleScale + (collapsedScale - styleScale) * frame.notificationProgress
         val shrink = 1f - (0.32f * frame.notificationProgress)
         val digitPx = 124f * frame.density * effScale * shrink
-        val overlap = config.getFloat(id, "overlap", -0.14f)
+        val rawOverlap = config.getFloat(id, "overlap", -0.14f)
+        val overlap = if (frame.notificationProgress > 0.02f) max(rawOverlap, -0.14f + 0.12f * frame.notificationProgress) else rawOverlap
         val align = config.getString(id, "align", "stagger")
         val outlineHours = config.getBool(id, "outline_hours", true)
 

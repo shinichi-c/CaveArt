@@ -370,8 +370,8 @@ class LockscreenEditorOverlay(context: Context) : FrameLayout(context) {
             setStroke(dp(1f), Color.argb(if (showNotifPreview) 140 else 60, 255, 255, 255))
         }
 
-        val needsCollapse = if (!showNotifPreview) {
-            false
+        val targetCollapseP = if (!showNotifPreview) {
+            0f
         } else {
             val previewGroups = CaveArtNotifSystemBridge.activeGroups.ifEmpty { NotificationKitSampleProvider.getSamples() }
             LockscreenLayoutSolver.solve(
@@ -384,12 +384,14 @@ class LockscreenEditorOverlay(context: Context) : FrameLayout(context) {
                 navBarPadPx = navBarPadPx,
                 groups = previewGroups,
                 peekGroupId = previewCanvasView.currentPeekGroupId(),
+                expandedGroupId = previewCanvasView.currentExpandedGroupId(),
+                expandProgress = 1f,
                 udfpsY = CaveArtXposedModule.cachedUdfpsY,
                 udfpsRadius = CaveArtXposedModule.cachedUdfpsRadius,
                 collisionMap = editCollisionMap
-            ).shouldCollapseClock
+            ).targetCollapseProgress
         }
-        val target = if (needsCollapse) 100f else 0f
+        val target = (targetCollapseP.coerceIn(0f, 1f)) * 100f
         notifPreviewSpring?.cancel()
         notifPreviewHolder.value = notifPreviewProgress * 100f
         notifPreviewSpring = SpringAnimation(notifPreviewHolder).apply {
@@ -807,6 +809,7 @@ class LockscreenEditorOverlay(context: Context) : FrameLayout(context) {
                 post { editCollisionMap = arr; previewCanvasView.invalidate(); styleCarouselView.invalidateActiveCard() }
             }.start()
         }
+        if (showNotifPreview) syncNotifPreviewUI()
         previewCanvasView.invalidate(); styleCarouselView.invalidateActiveCard()
     }
 
