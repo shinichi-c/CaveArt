@@ -64,6 +64,8 @@ fun ClockStudioPreviewCard(
     sharedElementModifier: Modifier = Modifier,
     atGlanceRefreshTick: Int = 0,
     showNotificationPreview: Boolean = false,
+    isEditingNotifications: Boolean = false,
+    isClockSelected: Boolean = true,
     onDateClick: () -> Unit,
     onClockClick: () -> Unit,
     onNotificationsClick: () -> Unit = {}
@@ -82,6 +84,8 @@ fun ClockStudioPreviewCard(
 
     var isDraggingClock by remember { mutableStateOf(false) }
     var isDraggingDate by remember { mutableStateOf(false) }
+    var isDraggingNotifs by remember { mutableStateOf(false) }
+    val latestIsEditingNotifs by rememberUpdatedState(isEditingNotifications)
 
     val activeStyle = remember(state.lockscreenConfig.styleId) {
         ClockEngine.getStyle(state.lockscreenConfig.styleId)
@@ -139,7 +143,7 @@ fun ClockStudioPreviewCard(
             dateString = dateText.ifEmpty { "Wednesday, 14 October" }
         )
     }
-    val targetNotifProgress = remember(
+    val solvedPreviewLayout = remember(
         showNotificationPreview,
         state.lockscreenConfig,
         previewNotifGroups,
@@ -152,7 +156,6 @@ fun ClockStudioPreviewCard(
         customTypeface,
         collisionMapArray
     ) {
-        if (!showNotificationPreview || previewNotifGroups.isNullOrEmpty()) return@remember 0f
         LockscreenLayoutSolver.solve(
             context = context,
             config = state.lockscreenConfig,
@@ -163,14 +166,20 @@ fun ClockStudioPreviewCard(
             navBarPadPx = navBarPxInt,
             typeface = customTypeface,
             snapshot = glanceSnapshot,
-            groups = previewNotifGroups,
+            groups = if (showNotificationPreview) previewNotifGroups.orEmpty() else emptyList(),
             peekGroupId = previewPeekGroupId,
             expandedGroupId = previewExpandedGroupId ?: previewCollapsingGroupId,
             expandProgress = animatedExpandProgress,
             udfpsY = state.udfpsY.floatValue,
             udfpsRadius = state.udfpsRadius.floatValue,
-            collisionMap = collisionMapArray
-        ).targetCollapseProgress
+            collisionMap = collisionMapArray,
+            isPreviewMode = true
+        )
+    }
+    val targetNotifProgress = if (!showNotificationPreview || previewNotifGroups.isNullOrEmpty()) {
+        0f
+    } else {
+        solvedPreviewLayout.targetCollapseProgress
     }
     val animatedNotifProgress by animateFloatAsState(
         targetValue = targetNotifProgress,
@@ -182,7 +191,8 @@ fun ClockStudioPreviewCard(
     )
     val latestNotifGroups by rememberUpdatedState(previewNotifGroups)
     val latestShowNotifPreview by rememberUpdatedState(showNotificationPreview)
-    val latestFreezeDrag by rememberUpdatedState(targetNotifProgress > 0.5f)
+    val latestNotifCollapseP by rememberUpdatedState(targetNotifProgress)
+    val latestSolvedLayout by rememberUpdatedState(solvedPreviewLayout)
 
 
 
@@ -333,8 +343,12 @@ fun ClockStudioPreviewCard(
         Modifier.pointerInput(realW, realH) {
             var rawClockX = state.lockscreenConfig.clockX
             var rawClockY = state.lockscreenConfig.clockY
+            var rawNotifClockX = state.lockscreenConfig.notifClockX
+            var rawNotifClockY = state.lockscreenConfig.notifClockY
             var rawDateX = state.lockscreenConfig.dateX
             var rawDateY = state.lockscreenConfig.dateY
+            var rawNotifX = state.lockscreenConfig.notificationX
+            var rawNotifY = state.lockscreenConfig.notificationY
 
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = true)
@@ -347,7 +361,7 @@ fun ClockStudioPreviewCard(
                 val previewScale = size.width / realW
                 val tapNativeX = down.position.x / previewScale
                 val tapNativeY = down.position.y / previewScale
-                val notifHitPad = 10f * densityVal
+                val notifHitPad = 12f * densityVal
 
                 val hitNotifications = latestShowNotifPreview &&
                     !sharedNotifBounds.isEmpty &&
@@ -372,10 +386,28 @@ fun ClockStudioPreviewCard(
                     else -> "CLOCK"
                 }
 
+                val curSolvedAtDown = latestSolvedLayout
                 rawClockX = cfgAtDown.clockX
                 rawClockY = cfgAtDown.clockY
+                rawNotifClockX = if (cfgAtDown.notifClockY >= 0f || abs(cfgAtDown.notifClockX) > 0.01f) {
+                    cfgAtDown.notifClockX
+                } else {
+                    ((curSolvedAtDown.clockCenterX) - (realW / 2f)) / densityVal
+                }
+                rawNotifClockY = if (cfgAtDown.notifClockY >= 0f) {
+                    cfgAtDown.notifClockY
+                } else {
+                    curSolvedAtDown.clockTopY / densityVal
+                }
                 rawDateX = cfgAtDown.dateX
                 rawDateY = cfgAtDown.dateY
+                rawNotifX = cfgAtDown.notificationX
+                rawNotifY = if (cfgAtDown.notificationY >= 0f) {
+                    cfgAtDown.notificationY
+                } else {
+                    if (!sharedNotifBounds.isEmpty) sharedNotifBounds.top / densityVal
+                    else curSolvedAtDown.notifTopY / densityVal
+                }
 
                 do {
                     val event = awaitPointerEvent()
@@ -384,13 +416,61 @@ fun ClockStudioPreviewCard(
 
                     if (pan.getDistance() > 2f || abs(zoom - 1f) > 0.01f) dragged = true
 
-                    if (dragged && !latestFreezeDrag && activeDrag != "NOTIFS") {
+                    if (dragged) {
                         val curStyle = latestStyle
                         val curCfg = state.lockscreenConfig
                         val deltaNativeDpX = (pan.x / previewScale) / densityVal
                         val deltaNativeDpY = (pan.y / previewScale) / densityVal
 
-                        if (activeDrag == "DATE" &&
+                        if (activeDrag == "NOTIFS") {
+                            if (!isDraggingNotifs) {
+                                isDraggingNotifs = true
+                                if (!latestIsEditingNotifs) onNotificationsClick()
+                            }
+                            rawNotifX += deltaNativeDpX
+                            rawNotifY += deltaNativeDpY
+
+                            val curStyleEnum = NotificationStyle.fromId(curCfg.notificationStyle)
+                            val maxNotifShiftDp = if (curStyleEnum == NotificationStyle.CAPSULE_PILLS) {
+                                ((realW / densityVal) - 2f * LockscreenLayoutSpec.SIDE_SAFE_MARGIN_DP) * 0.45f
+                            } else {
+                                val nw = if (!sharedNotifBounds.isEmpty) sharedNotifBounds.width() / densityVal else 180f
+                                (((realW / densityVal) - 2f * LockscreenLayoutSpec.SIDE_SAFE_MARGIN_DP - nw) / 2f).coerceAtLeast(0f)
+                            }
+                            rawNotifX = rawNotifX.coerceIn(-maxNotifShiftDp, maxNotifShiftDp)
+
+                            val solvedNow = latestSolvedLayout
+                            val isCollapsedMode = curStyleEnum.collapsesClockWhenNotifsPresent || latestNotifCollapseP > 0.05f
+                            val minNotifTopDp = if (isCollapsedMode) {
+                                val headerBot = max(
+                                    if (!sharedPathBounds.isEmpty) sharedPathBounds.bottom else solvedNow.clockBoundsEst.bottom,
+                                    solvedNow.dateBoundsEst?.bottom ?: 0f
+                                )
+                                ((headerBot / densityVal) + 10f).coerceAtLeast(minSafeYDp)
+                            } else {
+                                max(minSafeYDp, LockscreenLayoutSpec.COMPACT_DATE_TOP_DP)
+                            }
+                            val notifHPx = if (!sharedNotifBounds.isEmpty) sharedNotifBounds.height() else solvedNow.notifHeightPx
+                            val maxNotifTopDp = ((solvedNow.notifMaxBottomPx - notifHPx) / densityVal).coerceAtLeast(minNotifTopDp)
+                            rawNotifY = rawNotifY.coerceIn(minNotifTopDp, maxNotifTopDp)
+
+                            val clamped = LockscreenSceneRenderer.clampConfigToScreen(
+                                context = context,
+                                cfg = curCfg.copy(notificationX = rawNotifX, notificationY = rawNotifY),
+                                screenW = realW,
+                                screenH = realH,
+                                density = densityVal,
+                                statusBarPadPx = statusBarPxInt,
+                                navBarPadPx = navBarPxInt,
+                                resolveDetachedOverlap = false,
+                                snapshotOverride = latestSnapshot,
+                                udfpsY = state.udfpsY.floatValue,
+                                udfpsRadius = state.udfpsRadius.floatValue
+                            )
+                            rawNotifX = clamped.notificationX
+                            rawNotifY = clamped.notificationY
+                            state.updateConfig { clamped }
+                        } else if (activeDrag == "DATE" &&
                             curStyle.datePolicy(curCfg) == ClockDatePolicy.EXTERNAL_STANDARD &&
                             curCfg.atGlanceEnabled &&
                             !curCfg.dateAttached
@@ -415,29 +495,64 @@ fun ClockStudioPreviewCard(
                             rawDateY = clamped.dateY
                             state.updateConfig { clamped }
                         } else {
-                            isDraggingClock = true
+                            if (!isDraggingClock) {
+                                isDraggingClock = true
+                                if (latestIsEditingNotifs) onClockClick()
+                            }
                             val zoomedCfg = if (abs(zoom - 1f) > 0.005f) {
                                 curStyle.onPinchZoom(curCfg, zoom)
                             } else curCfg
 
-                            rawClockX += deltaNativeDpX
-                            rawClockY += deltaNativeDpY
-                            val clamped = LockscreenSceneRenderer.clampConfigToScreen(
-                                context = context,
-                                cfg = zoomedCfg.copy(clockX = rawClockX, clockY = rawClockY),
-                                screenW = realW,
-                                screenH = realH,
-                                density = densityVal,
-                                statusBarPadPx = statusBarPxInt,
-                                navBarPadPx = navBarPxInt,
-                                resolveDetachedOverlap = false,
-                                snapshotOverride = latestSnapshot,
-                                udfpsY = state.udfpsY.floatValue,
-                                udfpsRadius = state.udfpsRadius.floatValue
-                            )
-                            rawClockX = clamped.clockX
-                            rawClockY = clamped.clockY
-                            state.updateConfig { clamped }
+                            if (latestShowNotifPreview && latestNotifCollapseP > 0.05f) {
+                                rawNotifClockX += deltaNativeDpX
+                                rawNotifClockY += deltaNativeDpY
+                                val solvedNow = latestSolvedLayout
+                                val minClkY = if (solvedNow.hasExternalDate && zoomedCfg.dateAttached) {
+                                    (max(solvedNow.safeTopPx, LockscreenLayoutSpec.COMPACT_DATE_TOP_DP * densityVal) +
+                                        (solvedNow.dateMeasured?.heightPx ?: 0f) +
+                                        LockscreenLayoutSpec.COMPACT_DATE_CLOCK_GAP_DP * densityVal) / densityVal
+                                } else {
+                                    max(minSafeYDp, LockscreenLayoutSpec.COMPACT_DATE_TOP_DP)
+                                }
+                                val maxClkY = ((solvedNow.notifMaxBottomPx - 48f * densityVal) / densityVal).coerceAtLeast(minClkY)
+                                rawNotifClockY = rawNotifClockY.coerceIn(minClkY, maxClkY)
+
+                                val clamped = LockscreenSceneRenderer.clampConfigToScreen(
+                                    context = context,
+                                    cfg = zoomedCfg.copy(notifClockX = rawNotifClockX, notifClockY = rawNotifClockY),
+                                    screenW = realW,
+                                    screenH = realH,
+                                    density = densityVal,
+                                    statusBarPadPx = statusBarPxInt,
+                                    navBarPadPx = navBarPxInt,
+                                    resolveDetachedOverlap = false,
+                                    snapshotOverride = latestSnapshot,
+                                    udfpsY = state.udfpsY.floatValue,
+                                    udfpsRadius = state.udfpsRadius.floatValue
+                                )
+                                rawNotifClockX = clamped.notifClockX
+                                rawNotifClockY = clamped.notifClockY
+                                state.updateConfig { clamped }
+                            } else {
+                                rawClockX += deltaNativeDpX
+                                rawClockY += deltaNativeDpY
+                                val clamped = LockscreenSceneRenderer.clampConfigToScreen(
+                                    context = context,
+                                    cfg = zoomedCfg.copy(clockX = rawClockX, clockY = rawClockY),
+                                    screenW = realW,
+                                    screenH = realH,
+                                    density = densityVal,
+                                    statusBarPadPx = statusBarPxInt,
+                                    navBarPadPx = navBarPxInt,
+                                    resolveDetachedOverlap = false,
+                                    snapshotOverride = latestSnapshot,
+                                    udfpsY = state.udfpsY.floatValue,
+                                    udfpsRadius = state.udfpsRadius.floatValue
+                                )
+                                rawClockX = clamped.clockX
+                                rawClockY = clamped.clockY
+                                state.updateConfig { clamped }
+                            }
                         }
                         event.changes.forEach { if (it.positionChanged()) it.consume() }
                     }
@@ -447,35 +562,36 @@ fun ClockStudioPreviewCard(
                     view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                     when (activeDrag) {
                         "NOTIFS" -> {
-                            val curStyle = NotificationStyle.fromId(state.lockscreenConfig.notificationStyle)
-                            val hit = sharedNotifHitRef[0].targets.firstOrNull { it.bounds.contains(tapNativeX, tapNativeY) }
-                            when {
-                                hit?.kind == NotificationHitKind.ACTION_PILL -> {
-                                    view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                                }
-                                (curStyle == NotificationStyle.ICONS_ONLY || curStyle == NotificationStyle.FROSTED_PILL) &&
-                                    hit?.kind == NotificationHitKind.ICON_PEEK && hit.groupId != null -> {
-                                    previewPeekGroupId = if (previewPeekGroupId == hit.groupId) null else hit.groupId
-                                }
-                                (curStyle == NotificationStyle.GROUPED_CARDS ||
-                                    curStyle == NotificationStyle.CAPSULE_PILLS ||
-                                    curStyle == NotificationStyle.FLUID_STEPPED) &&
-                                    (hit?.kind == NotificationHitKind.GROUP_CARD || hit?.kind == NotificationHitKind.MESSAGE_ROW) &&
-                                    hit.groupId != null -> {
-                                    val grp = latestNotifGroups?.firstOrNull { it.groupId == hit.groupId }
-                                    if (grp?.canExpand == true) {
-                                        if (previewExpandedGroupId == grp.groupId) {
-                                            previewCollapsingGroupId = grp.groupId
-                                            previewExpandedGroupId = null
-                                        } else {
-                                            previewCollapsingGroupId = null
-                                            previewExpandedGroupId = grp.groupId
+                            val wasEditing = latestIsEditingNotifs
+                            onNotificationsClick()
+                            if (wasEditing) {
+                                val curStyle = NotificationStyle.fromId(state.lockscreenConfig.notificationStyle)
+                                val hit = sharedNotifHitRef[0].targets.firstOrNull { it.bounds.contains(tapNativeX, tapNativeY) }
+                                when {
+                                    hit?.kind == NotificationHitKind.ACTION_PILL -> {
+                                        view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                    }
+                                    (curStyle == NotificationStyle.ICONS_ONLY || curStyle == NotificationStyle.FROSTED_PILL) &&
+                                        hit?.kind == NotificationHitKind.ICON_PEEK && hit.groupId != null -> {
+                                        previewPeekGroupId = if (previewPeekGroupId == hit.groupId) null else hit.groupId
+                                    }
+                                    (curStyle == NotificationStyle.GROUPED_CARDS ||
+                                        curStyle == NotificationStyle.CAPSULE_PILLS ||
+                                        curStyle == NotificationStyle.FLUID_STEPPED) &&
+                                        (hit?.kind == NotificationHitKind.GROUP_CARD || hit?.kind == NotificationHitKind.MESSAGE_ROW) &&
+                                        hit.groupId != null -> {
+                                        val grp = latestNotifGroups?.firstOrNull { it.groupId == hit.groupId }
+                                        if (grp?.canExpand == true) {
+                                            if (previewExpandedGroupId == grp.groupId) {
+                                                previewCollapsingGroupId = grp.groupId
+                                                previewExpandedGroupId = null
+                                            } else {
+                                                previewCollapsingGroupId = null
+                                                previewExpandedGroupId = grp.groupId
+                                            }
                                         }
-                                    } else {
-                                        onNotificationsClick()
                                     }
                                 }
-                                else -> onNotificationsClick()
                             }
                         }
                         "DATE" -> {
@@ -484,7 +600,9 @@ fun ClockStudioPreviewCard(
                             onDateClick()
                         }
                         else -> {
-                            if (previewExpandedGroupId != null || previewPeekGroupId != null) {
+                            if (latestIsEditingNotifs) {
+                                onClockClick()
+                            } else if (previewExpandedGroupId != null || previewPeekGroupId != null) {
                                 previewExpandedGroupId?.let { previewCollapsingGroupId = it; previewExpandedGroupId = null }
                                 previewPeekGroupId = null
                             } else {
@@ -496,12 +614,24 @@ fun ClockStudioPreviewCard(
 
                 isDraggingClock = false
                 isDraggingDate = false
+                isDraggingNotifs = false
 
                 val endCfg = state.lockscreenConfig
                 val snapClockX = if (abs(endCfg.clockX) < magneticSnapThresholdDp) 0f else endCfg.clockX
+                val snapNotifClockX = if (abs(endCfg.notifClockX) < magneticSnapThresholdDp) 0f else endCfg.notifClockX
                 val snapDateX = if (!endCfg.dateAttached && abs(endCfg.dateX) < magneticSnapThresholdDp) 0f else endCfg.dateX
-                if (snapClockX != endCfg.clockX || snapDateX != endCfg.dateX) {
-                    state.updateConfig { it.copy(clockX = snapClockX, dateX = snapDateX) }
+                val snapNotifX = if (abs(endCfg.notificationX) < magneticSnapThresholdDp) 0f else endCfg.notificationX
+                if (snapClockX != endCfg.clockX || snapNotifClockX != endCfg.notifClockX ||
+                    snapDateX != endCfg.dateX || snapNotifX != endCfg.notificationX
+                ) {
+                    state.updateConfig {
+                        it.copy(
+                            clockX = snapClockX,
+                            notifClockX = snapNotifClockX,
+                            dateX = snapDateX,
+                            notificationX = snapNotifX
+                        )
+                    }
                 }
             }
         }
@@ -597,7 +727,8 @@ fun ClockStudioPreviewCard(
                             previewExpandProgress = animatedExpandProgress,
                             previewPeekGroupId = previewPeekGroupId,
                             previewPeekProgress = animatedPeekProgress,
-                            previewPeekAlpha = animatedPeekAlpha
+                            previewPeekAlpha = animatedPeekAlpha,
+                            isPreviewMode = true
                         )
 
                         drawIntoCanvas { canvas ->
@@ -644,13 +775,18 @@ fun ClockStudioPreviewCard(
                             }
                         }
 
-                        if (isDraggingClock && sharedPathBounds.width() > 0f && sharedPathBounds.height() > 0f) {
-                            val scale = size.width / realW
+                        val scale = size.width / realW
+
+                        if (state.layerStack.clockLayer.isVisible && sharedPathBounds.width() > 0f && sharedPathBounds.height() > 0f) {
                             val padXPx = 12f * densityVal * scale
                             val padYPx = 8f * densityVal * scale
-
+                            val clockOutlineAlpha = when {
+                                isDraggingClock -> 0.90f
+                                isClockSelected -> 0.68f
+                                else -> 0.36f
+                            }
                             drawRoundRect(
-                                color = Color.White.copy(alpha = 0.6f),
+                                color = Color.White.copy(alpha = clockOutlineAlpha),
                                 topLeft = Offset(
                                     sharedPathBounds.left * scale - padXPx,
                                     sharedPathBounds.top * scale - padYPx
@@ -661,8 +797,34 @@ fun ClockStudioPreviewCard(
                                 ),
                                 cornerRadius = CornerRadius(16.dp.toPx()),
                                 style = Stroke(
-                                    width = 2.dp.toPx(),
-                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(15f, 15f), 0f)
+                                    width = (if (isDraggingClock) 2.dp else 1.5.dp).toPx(),
+                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 12f), 0f)
+                                )
+                            )
+                        }
+
+                        if (showNotificationPreview && sharedNotifBounds.width() > 0f && sharedNotifBounds.height() > 0f) {
+                            val nPadXPx = 8f * densityVal * scale
+                            val nPadYPx = 6f * densityVal * scale
+                            val notifOutlineAlpha = when {
+                                isDraggingNotifs -> 0.92f
+                                isEditingNotifications -> 0.72f
+                                else -> 0.38f
+                            }
+                            drawRoundRect(
+                                color = Color.White.copy(alpha = notifOutlineAlpha),
+                                topLeft = Offset(
+                                    sharedNotifBounds.left * scale - nPadXPx,
+                                    sharedNotifBounds.top * scale - nPadYPx
+                                ),
+                                size = Size(
+                                    sharedNotifBounds.width() * scale + (nPadXPx * 2f),
+                                    sharedNotifBounds.height() * scale + (nPadYPx * 2f)
+                                ),
+                                cornerRadius = CornerRadius(18.dp.toPx()),
+                                style = Stroke(
+                                    width = (if (isDraggingNotifs) 2.dp else 1.5.dp).toPx(),
+                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 12f), 0f)
                                 )
                             )
                         }

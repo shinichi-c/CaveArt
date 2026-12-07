@@ -259,7 +259,13 @@ class CaveArtXposedModule : XposedModule() {
                 clock.clockConfig.atGlanceEnabled &&
                 date?.visibility == View.VISIBLE
             val dateH = date?.measureCompactHeightPx() ?: (20f * density)
-            return LockscreenSceneRenderer.computeCompactClockTopPx(showExternalDate, dateH, density)
+            val baseCompact = LockscreenSceneRenderer.computeCompactClockTopPx(showExternalDate, dateH, density)
+            val cfg = clock?.clockConfig
+            return if (cfg != null && cfg.notifClockY >= 0f) {
+                max(baseCompact, cfg.notifClockY * density)
+            } else {
+                baseCompact
+            }
         }
 
         fun computeFullClockHeaderMetricsPx(context: Context): Triple<Float, Float, Float> {
@@ -1778,7 +1784,12 @@ class CaveArtXposedModule : XposedModule() {
                                     clockCurrentY + clockHeight
                                 }.toInt()
 
-                                val targetMargin = lowestPoint + (LockscreenLayoutSpec.NOTIF_PUSH_MARGIN_DP * density).toInt()
+                                val baseMargin = lowestPoint + (LockscreenLayoutSpec.NOTIF_PUSH_MARGIN_DP * density).toInt()
+                                val targetMargin = if (notifStyle == NotificationStyle.STOCK && clock.clockConfig.notificationY >= 0f) {
+                                    max(baseMargin, (clock.clockConfig.notificationY * density).toInt())
+                                } else {
+                                    baseMargin
+                                }
                                 maybeReportNsslTelemetry(context, targetMargin.toFloat())
 
                                 if (isKeyguardActive(context)) {

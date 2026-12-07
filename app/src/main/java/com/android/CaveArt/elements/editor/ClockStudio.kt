@@ -68,7 +68,7 @@ fun ClockStudio(
     var isMlLoading by remember(wallpaper.id) { mutableStateOf(true) }
 
     var showDateCustomizeSheet by remember { mutableStateOf(false) }
-    var showNotifsCustomizeSheet by remember { mutableStateOf(false) }
+    var isEditingNotifications by remember { mutableStateOf(false) }
     var showNotificationPreview by remember { mutableStateOf(false) }
     var isStyleBrowseMode by remember { mutableStateOf(true) }
     var showLayersSheet by remember { mutableStateOf(false) }
@@ -108,7 +108,7 @@ fun ClockStudio(
         }
     }
 
-    LaunchedEffect(activeLayerTab) {
+    LaunchedEffect(activeLayerTab, isEditingNotifications) {
         activeActionIndex = 0
     }
 
@@ -126,12 +126,94 @@ fun ClockStudio(
     }
 
     val currentLayerActions = remember(
+        isEditingNotifications,
         activeLayerTab,
         activeStyle.id,
-        state.lockscreenConfig.isGravityEnabled,
+        state.lockscreenConfig,
         state
     ) {
-        when (activeLayerTab) {
+        if (isEditingNotifications) {
+            val cfg = state.lockscreenConfig
+            val notifStyle = NotificationStyle.fromId(cfg.notificationStyle)
+            buildList {
+                add(
+                    LayerAction(
+                        id = "notif_style",
+                        label = "Style",
+                        icon = Icons.Outlined.Style,
+                        toolType = ContextualToolType.CHOICE,
+                        clockControl = ClockControl.Choice(
+                            id = "notif_style",
+                            label = "Style",
+                            icon = ClockIcon.STYLE,
+                            options = NotificationStyle.values().map {
+                                ClockControl.ChoiceOption(it.id.toString(), it.label)
+                            },
+                            defaultKey = NotificationStyle.GROUPED_CARDS.id.toString()
+                        )
+                    )
+                )
+                val showSurface = notifStyle == NotificationStyle.GROUPED_CARDS ||
+                    notifStyle == NotificationStyle.CAPSULE_PILLS ||
+                    notifStyle == NotificationStyle.FLUID_STEPPED ||
+                    notifStyle == NotificationStyle.FROSTED_PILL ||
+                    (notifStyle == NotificationStyle.ICONS_ONLY && cfg.notificationIconsBackdrop)
+                if (showSurface) {
+                    add(
+                        LayerAction(
+                            id = "notif_surface",
+                            label = "Surface",
+                            icon = Icons.Outlined.BlurOn,
+                            toolType = ContextualToolType.CHOICE,
+                            clockControl = ClockControl.Choice(
+                                id = "notif_surface",
+                                label = "Surface",
+                                icon = ClockIcon.EFFECTS,
+                                options = NotificationSurfaceMode.values().map {
+                                    ClockControl.ChoiceOption(it.id.toString(), it.label)
+                                },
+                                defaultKey = NotificationSurfaceMode.FROSTED_GLASS.id.toString()
+                            )
+                        )
+                    )
+                }
+                if (notifStyle == NotificationStyle.GROUPED_CARDS ||
+                    notifStyle == NotificationStyle.CAPSULE_PILLS ||
+                    notifStyle == NotificationStyle.FLUID_STEPPED
+                ) {
+                    add(
+                        LayerAction(
+                            id = "notif_max_cards",
+                            label = "Cards",
+                            icon = Icons.Outlined.DashboardCustomize,
+                            toolType = ContextualToolType.CHOICE,
+                            clockControl = ClockControl.Choice(
+                                id = "notif_max_cards",
+                                label = "Cards",
+                                icon = ClockIcon.LAYOUT,
+                                options = (1..5).map {
+                                    ClockControl.ChoiceOption(it.toString(), "$it")
+                                },
+                                defaultKey = "3"
+                            )
+                        )
+                    )
+                }
+                val hasOptions = (notifStyle != NotificationStyle.STOCK && notifStyle != NotificationStyle.HIDDEN) ||
+                    cfg.notificationX != 0f || cfg.notificationY >= 0f ||
+                    cfg.notifClockX != 0f || cfg.notifClockY >= 0f
+                if (hasOptions) {
+                    add(
+                        LayerAction(
+                            id = "notif_options",
+                            label = "Options",
+                            icon = Icons.Outlined.Tune,
+                            toolType = ContextualToolType.QUICK_CHIPS
+                        )
+                    )
+                }
+            }
+        } else when (activeLayerTab) {
             ActiveLayerTab.ALL -> listOf(
                 LayerAction(
                     id = "all_occlusion",
@@ -466,7 +548,12 @@ fun ClockStudio(
                                 .padding(horizontal = 18.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            val slotKey: Any = if (isStyleBrowseMode) "STYLE_FAST_SCROLL" else activeAction.toolType
+                            val slotKey: Any = when {
+                                !isEditingNotifications && isStyleBrowseMode -> "STYLE_FAST_SCROLL"
+                                activeAction.id == "notif_options" -> "NOTIF_OPTIONS"
+                                activeAction.toolType == ContextualToolType.CHOICE -> "CHOICE_${activeAction.id}"
+                                else -> activeAction.toolType
+                            }
                             AnimatedContent(
                                 targetState = slotKey,
                                 transitionSpec = {
@@ -490,8 +577,18 @@ fun ClockStudio(
                                         },
                                         viewModel = viewModel
                                     )
+                                } else if (key == "NOTIF_OPTIONS") {
+                                    CompactNotifOptionsStrip(
+                                        config = state.lockscreenConfig,
+                                        onConfigChange = { next -> state.updateConfig { next } }
+                                    )
                                 } else {
-                                    when (key as ContextualToolType) {
+                                    val resolvedTool = if (key is String && key.startsWith("CHOICE_")) {
+                                        ContextualToolType.CHOICE
+                                    } else {
+                                        key as ContextualToolType
+                                    }
+                                    when (resolvedTool) {
                                         ContextualToolType.SLIDER -> {
                                             SlimRulerSlider(
                                                 value = activeAction.getVal(),
@@ -506,11 +603,30 @@ fun ClockStudio(
                                         ContextualToolType.CHOICE -> {
                                             val ctrl = activeAction.clockControl as? ClockControl.Choice
                                             if (ctrl != null) {
+                                                val currentKey = when (activeAction.id) {
+                                                    "notif_style" -> state.lockscreenConfig.notificationStyle.toString()
+                                                    "notif_surface" -> state.lockscreenConfig.notificationSurfaceMode.toString()
+                                                    "notif_max_cards" -> state.lockscreenConfig.notificationMaxCards.toString()
+                                                    else -> state.lockscreenConfig.getString(activeStyle.id, ctrl.id, ctrl.defaultKey)
+                                                }
                                                 CompactChoiceStrip(
                                                     options = ctrl.options,
-                                                    selectedKey = state.lockscreenConfig.getString(activeStyle.id, ctrl.id, ctrl.defaultKey),
+                                                    selectedKey = currentKey,
                                                     onSelected = { selectedKey ->
-                                                        state.updateConfig { it.withString(activeStyle.id, ctrl.id, selectedKey) }
+                                                        state.updateConfig { cur ->
+                                                            when (activeAction.id) {
+                                                                "notif_style" -> cur.copy(
+                                                                    notificationStyle = selectedKey.toIntOrNull() ?: cur.notificationStyle
+                                                                )
+                                                                "notif_surface" -> cur.copy(
+                                                                    notificationSurfaceMode = selectedKey.toIntOrNull() ?: cur.notificationSurfaceMode
+                                                                )
+                                                                "notif_max_cards" -> cur.copy(
+                                                                    notificationMaxCards = (selectedKey.toIntOrNull() ?: cur.notificationMaxCards).coerceIn(1, 5)
+                                                                )
+                                                                else -> cur.withString(activeStyle.id, ctrl.id, selectedKey)
+                                                            }
+                                                        }
                                                     }
                                                 )
                                             }
@@ -595,9 +711,10 @@ fun ClockStudio(
                         HorizontalBottomToolbarStrip(
                             actions = currentLayerActions,
                             selectedIndex = safeActionIndex,
-                            isStyleSelected = isStyleBrowseMode,
-                            showStyleItem = activeLayerTab == ActiveLayerTab.CLOCK,
+                            isStyleSelected = !isEditingNotifications && isStyleBrowseMode,
+                            showStyleItem = !isEditingNotifications && activeLayerTab == ActiveLayerTab.CLOCK,
                             onStyleSelected = {
+                                isEditingNotifications = false
                                 activeLayerTab = ActiveLayerTab.CLOCK
                                 isStyleBrowseMode = true
                             },
@@ -675,9 +792,20 @@ fun ClockStudio(
                                 sharedElementModifier = sharedElementModifier,
                                 atGlanceRefreshTick = atGlanceRefreshTick,
                                 showNotificationPreview = showNotificationPreview,
-                                onDateClick = { showDateCustomizeSheet = true },
-                                onClockClick = { activeLayerTab = ActiveLayerTab.CLOCK },
-                                onNotificationsClick = { showNotifsCustomizeSheet = true }
+                                isEditingNotifications = isEditingNotifications,
+                                isClockSelected = !isEditingNotifications && activeLayerTab == ActiveLayerTab.CLOCK,
+                                onDateClick = {
+                                    isEditingNotifications = false
+                                    showDateCustomizeSheet = true
+                                },
+                                onClockClick = {
+                                    isEditingNotifications = false
+                                    activeLayerTab = ActiveLayerTab.CLOCK
+                                },
+                                onNotificationsClick = {
+                                    isEditingNotifications = true
+                                    isStyleBrowseMode = false
+                                }
                             )
                         }
                     }
@@ -715,6 +843,7 @@ fun ClockStudio(
                                     onClick = {
                                         view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                                         showNotificationPreview = !showNotificationPreview
+                                        if (!showNotificationPreview) isEditingNotifications = false
                                     }
                                 )
                             }
@@ -729,24 +858,7 @@ fun ClockStudio(
                                 modifier = Modifier.align(Alignment.TopEnd)
                             )
 
-                            androidx.compose.animation.AnimatedVisibility(
-                                visible = showNotificationPreview,
-                                enter = fadeIn(tween(180)) + slideInVertically { it / 2 },
-                                exit = fadeOut(tween(140)) + slideOutVertically { it / 2 },
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .padding(bottom = 10.dp)
-                            ) {
-                                val currentNotifStyle = NotificationStyle.fromId(state.lockscreenConfig.notificationStyle)
-                                PreviewCornerPill(
-                                    label = "Notifs: ${currentNotifStyle.label}",
-                                    icon = Icons.Outlined.Tune,
-                                    onClick = {
-                                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                                        showNotifsCustomizeSheet = true
-                                    }
-                                )
-                            }
+                            
                         }
                     }
 
@@ -785,6 +897,7 @@ fun ClockStudio(
                     previewMask = previewMask,
                     activeLayerTab = activeLayerTab,
                     onSelectLayerTab = { selectedTab ->
+                        isEditingNotifications = false
                         activeLayerTab = selectedTab
                         isStyleBrowseMode = false
                     },
@@ -801,16 +914,7 @@ fun ClockStudio(
                 )
             }
 
-            if (showNotifsCustomizeSheet) {
-                EditorNotificationsPanel(
-                    viewModel = viewModel,
-                    wallpaper = wallpaper,
-                    state = state,
-                    isPreviewingNotifications = showNotificationPreview,
-                    onTogglePreview = { showNotificationPreview = it },
-                    onDismiss = { showNotifsCustomizeSheet = false }
-                )
-            }
+            
 
             if (showApplyOptions) {
                 val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)

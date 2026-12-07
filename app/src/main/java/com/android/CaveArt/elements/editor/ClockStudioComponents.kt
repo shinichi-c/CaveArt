@@ -480,6 +480,115 @@ fun CompactQuickChipsStrip(
 }
 
 @Composable
+fun CompactNotifOptionsStrip(
+    config: LockscreenConfig,
+    onConfigChange: (LockscreenConfig) -> Unit
+) {
+    val view = LocalView.current
+    val currentStyle = NotificationStyle.fromId(config.notificationStyle)
+    val hasCustomPos = config.notificationX != 0f || config.notificationY >= 0f ||
+        config.notifClockX != 0f || config.notifClockY >= 0f
+
+    LazyRow(
+        modifier = Modifier.fillMaxSize(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (currentStyle == NotificationStyle.ICONS_ONLY) {
+            item("notif_backdrop") {
+                FilterChip(
+                    selected = config.notificationIconsBackdrop,
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        onConfigChange(config.copy(notificationIconsBackdrop = !config.notificationIconsBackdrop))
+                    },
+                    label = { Text("Capsule Backdrop", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                    shape = CircleShape
+                )
+            }
+        }
+        if (currentStyle == NotificationStyle.GROUPED_CARDS ||
+            currentStyle == NotificationStyle.CAPSULE_PILLS ||
+            currentStyle == NotificationStyle.FLUID_STEPPED
+        ) {
+            item("notif_avatars") {
+                FilterChip(
+                    selected = config.notificationShowAvatars,
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        onConfigChange(config.copy(notificationShowAvatars = !config.notificationShowAvatars))
+                    },
+                    label = { Text("Contact Avatars", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                    shape = CircleShape
+                )
+            }
+            item("notif_actions") {
+                FilterChip(
+                    selected = config.notificationShowActions,
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        onConfigChange(config.copy(notificationShowActions = !config.notificationShowActions))
+                    },
+                    label = { Text("Action Pills", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                    shape = CircleShape
+                )
+            }
+        }
+        if (currentStyle != NotificationStyle.STOCK && currentStyle != NotificationStyle.HIDDEN) {
+            item("notif_colored") {
+                FilterChip(
+                    selected = config.notificationColoredIcons,
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        onConfigChange(config.copy(notificationColoredIcons = !config.notificationColoredIcons))
+                    },
+                    label = { Text("Colored Icons", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                    shape = CircleShape
+                )
+            }
+            item("notif_silent") {
+                FilterChip(
+                    selected = config.notificationIncludeSilent,
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        onConfigChange(config.copy(notificationIncludeSilent = !config.notificationIncludeSilent))
+                    },
+                    label = { Text("Silent & Downloads", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                    shape = CircleShape
+                )
+            }
+        }
+        if (hasCustomPos) {
+            item("notif_reset_pos") {
+                FilterChip(
+                    selected = false,
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                        onConfigChange(
+                            config.copy(
+                                notificationX = 0f,
+                                notificationY = -1f,
+                                notifClockX = 0f,
+                                notifClockY = -1f
+                            )
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.RestartAlt,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = { Text("Reset Pos", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                    shape = CircleShape
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun CompactSingleToggleBar(
     label: String,
     icon: ImageVector,

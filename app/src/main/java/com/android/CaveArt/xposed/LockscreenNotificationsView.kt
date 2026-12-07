@@ -1193,6 +1193,8 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
 
         val idealTopY = if (layout != null && layout.notifHeightPx > 0f) {
             layout.notifTopY
+        } else if (clockConfig.notificationY >= 0f) {
+            max(anchorBottom + (10f * density), clockConfig.notificationY * density)
         } else {
             (anchorBottom + (LockscreenLayoutSpec.NOTIF_PUSH_MARGIN_DP * density))
                 .coerceAtLeast(LockscreenLayoutSpec.NOTIF_CLOCK_TOP_DP * density)
@@ -1221,6 +1223,10 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
         val localTopY = topY - screenPos[1].toFloat()
         if (abs(cardsScrollView.translationY - localTopY) > 0.5f) {
             cardsScrollView.translationY = localTopY
+        }
+        val localOffsetX = if (layout != null) (layout.notifCenterX - (sw / 2f)) else 0f
+        if (abs(cardsScrollView.translationX - localOffsetX) > 0.5f) {
+            cardsScrollView.translationX = localOffsetX
         }
 
         if (expandedGroupId != null && cardsScrollView.height > 0) {
@@ -1521,19 +1527,35 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
         val isStackCardStyle = style == NotificationStyle.GROUPED_CARDS ||
             style == NotificationStyle.CAPSULE_PILLS ||
             style == NotificationStyle.FLUID_STEPPED
-        val topY = LockscreenSceneRenderer.resolveNonOverlappingNotifTopPx(
-            notifHeightPx = effectiveNotifH,
-            maxBottomPx = maxBottom,
-            density = density,
-            clockTopPx = clockRect?.top ?: CaveArtXposedModule.effectiveTopMarginPx.toFloat(),
-            clockBottomPx = clockRect?.bottom ?: CaveArtXposedModule.computeCurrentHeaderBottomPx(context),
-            dateTopPx = dateRect?.top ?: -1f,
-            dateBottomPx = dateRect?.bottom ?: -1f,
-            isCollapsingStyle = isCollapsingNow,
-            clockRect = clockRect,
-            dateRect = dateRect,
-            centerInFreeSpace = isStackCardStyle
-        ).topY
+        val topY = if (clockConfig.notificationY >= 0f && resolved != null && resolved.notifHeightPx > 0f) {
+            resolved.notifTopY
+        } else {
+            LockscreenSceneRenderer.resolveNonOverlappingNotifTopPx(
+                notifHeightPx = effectiveNotifH,
+                maxBottomPx = maxBottom,
+                density = density,
+                clockTopPx = clockRect?.top ?: CaveArtXposedModule.effectiveTopMarginPx.toFloat(),
+                clockBottomPx = clockRect?.bottom ?: CaveArtXposedModule.computeCurrentHeaderBottomPx(context),
+                dateTopPx = dateRect?.top ?: -1f,
+                dateBottomPx = dateRect?.bottom ?: -1f,
+                isCollapsingStyle = isCollapsingNow,
+                clockRect = clockRect,
+                dateRect = dateRect,
+                centerInFreeSpace = isStackCardStyle
+            ).topY
+        }
+        val notifOffsetX = if (resolved != null && resolved.notifHeightPx > 0f) {
+            resolved.notifCenterX - (sw / 2f)
+        } else {
+            val notifW = NotificationKitRenderer.measureContentWidthPx(groups, clockConfig, density, sw, isPreviewMode = false)
+            val sidePx = LockscreenLayoutSpec.SIDE_SAFE_MARGIN_DP * density
+            if (style == NotificationStyle.CAPSULE_PILLS) {
+                (clockConfig.notificationX * density).coerceIn(0f, ((sw - 2f * sidePx) * 0.45f).coerceAtLeast(0f))
+            } else {
+                val maxShift = ((sw - 2f * sidePx - notifW) / 2f).coerceAtLeast(0f)
+                (clockConfig.notificationX * density).coerceIn(-maxShift, maxShift)
+            }
+        }
 
         getLocationOnScreen(screenPos)
         canvas.save()
@@ -1597,7 +1619,8 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
                     } else {
                         peekAlphaScale
                     },
-                    dateAvoidRect = dateRect
+                    dateAvoidRect = dateRect,
+                    offsetX = notifOffsetX
                 )
             } else NotificationHitLayout()
 

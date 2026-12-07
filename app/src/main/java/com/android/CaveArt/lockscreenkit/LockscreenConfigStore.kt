@@ -48,6 +48,10 @@ object LockscreenConfigStore {
             put("notificationShowActions", config.notificationShowActions)
             put("notificationIncludeSilent", config.notificationIncludeSilent)
             put("notificationColoredIcons", config.notificationColoredIcons)
+            put("notificationX", config.notificationX.toDouble())
+            put("notificationY", config.notificationY.toDouble())
+            put("notifClockX", config.notifClockX.toDouble())
+            put("notifClockY", config.notifClockY.toDouble())
         }
 
         val floatsObj = JSONObject()
@@ -137,7 +141,11 @@ object LockscreenConfigStore {
                 notificationShowAvatars = root.optBoolean("notificationShowAvatars", true),
                 notificationShowActions = root.optBoolean("notificationShowActions", true),
                 notificationIncludeSilent = root.optBoolean("notificationIncludeSilent", true),
-                notificationColoredIcons = root.optBoolean("notificationColoredIcons", false)
+                notificationColoredIcons = root.optBoolean("notificationColoredIcons", false),
+                notificationX = root.optDouble("notificationX", 0.0).toFloat(),
+                notificationY = root.optDouble("notificationY", -1.0).toFloat(),
+                notifClockX = root.optDouble("notifClockX", 0.0).toFloat(),
+                notifClockY = root.optDouble("notifClockY", -1.0).toFloat()
             )
         } catch (_: Exception) {
             null

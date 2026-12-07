@@ -388,7 +388,8 @@ class LockscreenEditorOverlay(context: Context) : FrameLayout(context) {
                 expandProgress = 1f,
                 udfpsY = CaveArtXposedModule.cachedUdfpsY,
                 udfpsRadius = CaveArtXposedModule.cachedUdfpsRadius,
-                collisionMap = editCollisionMap
+                collisionMap = editCollisionMap,
+                isPreviewMode = true
             ).targetCollapseProgress
         }
         val target = (targetCollapseP.coerceIn(0f, 1f)) * 100f
@@ -838,7 +839,8 @@ class LockscreenEditorOverlay(context: Context) : FrameLayout(context) {
         notificationProgress = notifPreviewProgress,
         previewNotifications = if (showNotifPreview) {
             CaveArtNotifSystemBridge.activeGroups.ifEmpty { NotificationKitSampleProvider.getSamples() }
-        } else null
+        } else null,
+        isPreviewMode = true
     )
 
     private fun syncContinuousFrameLoop() {

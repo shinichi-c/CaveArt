@@ -328,6 +328,7 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
     private var previewPeekAlphaSpring: SpringAnimation? = null
 
     private var isCardDragging = false
+    private var isDraggingNotifs = false
     private var dragMode = "CLOCK"
     private var downXView = 0f
     private var downYView = 0f
@@ -336,8 +337,13 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
     private var lastY = 0f
     private var rawClockX = 0f
     private var rawClockY = 0f
+    private var rawNotifClockX = 0f
+    private var rawNotifClockY = 0f
     private var rawDateX = 0f
     private var rawDateY = 0f
+    private var rawNotifX = 0f
+    private var rawNotifY = 0f
+    private var isCollapsedModeAtDown = false
     private var isSnappedCenter = false
 
     private val dashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -404,15 +410,31 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
         } else rawParams
         lastSceneResult = LockscreenSceneRenderer.drawScene(context, canvas, width.toFloat(), params, clockBounds)
 
-        if (isCardDragging && !clockBounds.isEmpty) {
-            val scale = width / CaveArtXposedModule.screenW.coerceAtLeast(1f)
+        val scale = width / CaveArtXposedModule.screenW.coerceAtLeast(1f)
+        if ((isCardDragging || isDraggingNotifs) && isSnappedCenter) {
+            canvas.drawLine(width / 2f, 0f, width / 2f, height.toFloat(), guidePaint)
+        }
+        if (!clockBounds.isEmpty) {
             val padX = dpf(12f) * scale
             val padY = dpf(8f) * scale
-            if (isSnappedCenter) canvas.drawLine(width / 2f, 0f, width / 2f, height.toFloat(), guidePaint)
+            dashPaint.color = Color.argb(if (isCardDragging && dragMode == "CLOCK") 230 else 155, 255, 255, 255)
+            dashPaint.strokeWidth = dpf(if (isCardDragging && dragMode == "CLOCK") 2.0f else 1.5f)
             canvas.drawRoundRect(
                 clockBounds.left * scale - padX, clockBounds.top * scale - padY,
                 clockBounds.right * scale + padX, clockBounds.bottom * scale + padY,
                 dpf(16f), dpf(16f), dashPaint
+            )
+        }
+        val nb = lastSceneResult?.notificationBoundsOnScreen
+        if (nb != null && !nb.isEmpty) {
+            val nPadX = dpf(8f) * scale
+            val nPadY = dpf(6f) * scale
+            dashPaint.color = Color.argb(if (isDraggingNotifs) 235 else 155, 255, 255, 255)
+            dashPaint.strokeWidth = dpf(if (isDraggingNotifs) 2.0f else 1.5f)
+            canvas.drawRoundRect(
+                nb.left * scale - nPadX, nb.top * scale - nPadY,
+                nb.right * scale + nPadX, nb.bottom * scale + nPadY,
+                dpf(18f), dpf(18f), dashPaint
             )
         }
     }
@@ -431,11 +453,31 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
             MotionEvent.ACTION_DOWN -> {
                 lastX = event.x
                 lastY = event.y
+                val sceneNow = sceneProvider?.invoke()
+                isCollapsedModeAtDown = (sceneNow?.notificationProgress ?: 0f) > 0.05f
                 rawClockX = cfg.clockX
                 rawClockY = cfg.clockY
+                rawNotifClockX = if (cfg.notifClockY >= 0f || abs(cfg.notifClockX) > 0.01f) {
+                    cfg.notifClockX
+                } else if (!clockBounds.isEmpty) {
+                    (clockBounds.centerX() - (CaveArtXposedModule.screenW / 2f)) / density
+                } else 0f
+                rawNotifClockY = if (cfg.notifClockY >= 0f) {
+                    cfg.notifClockY
+                } else if (!clockBounds.isEmpty) {
+                    clockBounds.top / density
+                } else LockscreenLayoutSpec.NOTIF_CLOCK_TOP_DP
                 rawDateX = cfg.dateX
                 rawDateY = cfg.dateY
+                rawNotifX = cfg.notificationX
+                val curNotifRect = lastSceneResult?.notificationBoundsOnScreen
+                rawNotifY = if (cfg.notificationY >= 0f) {
+                    cfg.notificationY
+                } else if (curNotifRect != null && !curNotifRect.isEmpty) {
+                    curNotifRect.top / density
+                } else (CaveArtXposedModule.screenH * 0.45f) / density
                 isCardDragging = false
+                isDraggingNotifs = false
 
                 val clockStyle = ClockEngine.getStyle(cfg.styleId)
                 val extDate = clockStyle.datePolicy(cfg) == ClockDatePolicy.EXTERNAL_STANDARD && cfg.atGlanceEnabled
@@ -471,14 +513,41 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
             }
             MotionEvent.ACTION_MOVE -> {
                 if (event.pointerCount > 1) return true
-                if (dragMode == "NOTIFS") {
-                    if (abs(event.x - downXView) > 8f || abs(event.y - downYView) > 8f) {
-                        notifTouchMoved = true
-                    }
-                    return true
-                }
                 val dx = event.x - lastX
                 val dy = event.y - lastY
+                if (dragMode == "NOTIFS") {
+                    if (!notifTouchMoved && (abs(event.x - downXView) > 6f || abs(event.y - downYView) > 6f)) {
+                        notifTouchMoved = true
+                        isDraggingNotifs = true
+                    }
+                    if (isDraggingNotifs) {
+                        val dxDp = (dx / previewScale) / density
+                        val dyDp = (dy / previewScale) / density
+                        rawNotifX += dxDp
+                        rawNotifY += dyDp
+                        val stEnum = NotificationStyle.fromId(cfg.notificationStyle)
+                        val maxShiftDp = if (stEnum == NotificationStyle.CAPSULE_PILLS) {
+                            ((CaveArtXposedModule.screenW / density) - 2f * LockscreenLayoutSpec.SIDE_SAFE_MARGIN_DP) * 0.45f
+                        } else {
+                            val nb = lastSceneResult?.notificationBoundsOnScreen
+                            val nwDp = if (nb != null && !nb.isEmpty) nb.width() / density else 180f
+                            (((CaveArtXposedModule.screenW / density) - 2f * LockscreenLayoutSpec.SIDE_SAFE_MARGIN_DP - nwDp) / 2f).coerceAtLeast(0f)
+                        }
+                        rawNotifX = rawNotifX.coerceIn(-maxShiftDp, maxShiftDp)
+                        val clamped = clamp(cfg.copy(notificationX = rawNotifX, notificationY = rawNotifY), resolveOverlap = false)
+                        rawNotifX = clamped.notificationX
+                        rawNotifY = clamped.notificationY
+                        val snapThresholdDp = (CaveArtXposedModule.screenW * LockscreenLayoutSpec.MAGNETIC_SNAP_WIDTH_RATIO) / density
+                        val snapped = abs(clamped.notificationX) < snapThresholdDp
+                        if (snapped && !isSnappedCenter) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        isSnappedCenter = snapped
+                        onConfigChanged(clamped)
+                    }
+                    lastX = event.x
+                    lastY = event.y
+                    return true
+                }
+
                 if (!isCardDragging && (abs(dx) > 3f || abs(dy) > 3f)) isCardDragging = true
 
                 if (isCardDragging) {
@@ -491,6 +560,17 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
                         val clamped = clamp(cfg.copy(dateX = rawDateX, dateY = rawDateY), resolveOverlap = false)
                         rawDateX = clamped.dateX
                         rawDateY = clamped.dateY
+                        onConfigChanged(clamped)
+                    } else if (isCollapsedModeAtDown) {
+                        rawNotifClockX += dxDp
+                        rawNotifClockY += dyDp
+                        val clamped = clamp(cfg.copy(notifClockX = rawNotifClockX, notifClockY = rawNotifClockY), resolveOverlap = false)
+                        rawNotifClockX = clamped.notifClockX
+                        rawNotifClockY = clamped.notifClockY
+                        val snapThresholdDp = (CaveArtXposedModule.screenW * LockscreenLayoutSpec.MAGNETIC_SNAP_WIDTH_RATIO) / density
+                        val snapped = abs(clamped.notifClockX) < snapThresholdDp
+                        if (snapped && !isSnappedCenter) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        isSnappedCenter = snapped
                         onConfigChanged(clamped)
                     } else {
                         rawClockX += dxDp
@@ -512,11 +592,23 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 if (event.actionMasked == MotionEvent.ACTION_UP && dragMode == "NOTIFS" && !notifTouchMoved) {
                     handleNotifPreviewTap(event.x / previewScale, event.y / previewScale, cfg)
-                } else if (isCardDragging) {
+                } else if (isCardDragging || isDraggingNotifs) {
                     val snapThresholdDp = (CaveArtXposedModule.screenW * LockscreenLayoutSpec.MAGNETIC_SNAP_WIDTH_RATIO) / density
                     val snapClockX = if (abs(cfg.clockX) < snapThresholdDp) 0f else cfg.clockX
+                    val snapNotifClockX = if (abs(cfg.notifClockX) < snapThresholdDp) 0f else cfg.notifClockX
                     val snapDateX = if (!cfg.dateAttached && abs(cfg.dateX) < snapThresholdDp) 0f else cfg.dateX
-                    onConfigChanged(clamp(cfg.copy(clockX = snapClockX, dateX = snapDateX), resolveOverlap = true))
+                    val snapNotifX = if (abs(cfg.notificationX) < snapThresholdDp) 0f else cfg.notificationX
+                    onConfigChanged(
+                        clamp(
+                            cfg.copy(
+                                clockX = snapClockX,
+                                notifClockX = snapNotifClockX,
+                                dateX = snapDateX,
+                                notificationX = snapNotifX
+                            ),
+                            resolveOverlap = true
+                        )
+                    )
                 } else if (dragMode != "NOTIFS") {
                     if (previewExpandedGroupId != null) {
                         togglePreviewExpand(previewExpandedGroupId!!)
@@ -527,6 +619,7 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
                     }
                 }
                 isCardDragging = false
+                isDraggingNotifs = false
                 isSnappedCenter = false
                 invalidate()
                 return true

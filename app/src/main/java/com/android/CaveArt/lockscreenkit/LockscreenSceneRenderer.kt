@@ -119,7 +119,8 @@ data class LockscreenSceneParams(
     val previewExpandProgress: Float = 1f,
     val previewPeekGroupId: String? = null,
     val previewPeekProgress: Float = 0f,
-    val previewPeekAlpha: Float = 1f
+    val previewPeekAlpha: Float = 1f,
+    val isPreviewMode: Boolean = false
 )
 
 data class NotifPlacementResult(
@@ -150,7 +151,8 @@ data class ResolvedLockscreenLayout(
     val maxClockStretchBottomPx: Float,
     val targetCollapseProgress: Float = if (shouldCollapseClock) 1f else 0f,
     val clockSizeProgress: Float = 0f,
-    val aodIconTopY: Float = 0f
+    val aodIconTopY: Float = 0f,
+    val notifCenterX: Float = 0f
 )
 
 data class LockscreenSceneDrawResult(
@@ -187,7 +189,8 @@ object LockscreenLayoutSolver {
         collisionMap: FloatArray? = null,
         isEditMode: Boolean = false,
         isAmbient: Boolean = false,
-        actualIdleClockBounds: RectF? = null
+        actualIdleClockBounds: RectF? = null,
+        isPreviewMode: Boolean = false
     ): ResolvedLockscreenLayout {
         val safeW = screenW.coerceAtLeast(1f)
         val safeH = screenH.coerceAtLeast(1f)
@@ -224,7 +227,7 @@ object LockscreenLayoutSolver {
 
         val sideSafePx = LockscreenLayoutSpec.SIDE_SAFE_MARGIN_DP * safeD
         val extraRightPx = if (rules.bypassLayoutRules) 0f else rules.extraRightReserveDp * safeD
-        
+
         val idleTopRaw = config.clockY * safeD
         val mCtxIdle = ClockMeasureContext(
             context = context,
@@ -276,7 +279,7 @@ object LockscreenLayoutSolver {
         } else {
             fallbackIdleClockRect
         }
-        
+
         var idleDateCenterX = safeW / 2f
         var idleDateTopY = safeTopPx
         val idleDateRect: RectF? = if (hasExternalDate && idleDateM != null) {
@@ -309,19 +312,74 @@ object LockscreenLayoutSolver {
 
         val isDetachedBelow = hasExternalDate && !config.dateAttached && idleDateTopY >= (idleClockRect.bottom - 4f * safeD)
         val detachedGapPx = 12f * safeD
-        
+
+        val notifStyle = NotificationStyle.fromId(config.notificationStyle)
+        val hasVisibleNotifs = (!isEditMode || isPreviewMode) && !isAmbient && groups.isNotEmpty() &&
+            ((notifStyle != NotificationStyle.STOCK && notifStyle != NotificationStyle.HIDDEN) || isPreviewMode)
+
+        val isStackCardStyle = notifStyle == NotificationStyle.GROUPED_CARDS ||
+            notifStyle == NotificationStyle.CAPSULE_PILLS ||
+            notifStyle == NotificationStyle.FLUID_STEPPED ||
+            notifStyle == NotificationStyle.STOCK
+
+        val baseNotifH = if (hasVisibleNotifs) {
+            NotificationKitRenderer.measureTotalHeightPx(
+                groups = groups,
+                config = config,
+                density = safeD,
+                expandedGroupId = expandedGroupId,
+                expandProgress = expandProgress,
+                dismissingGroupId = dismissingGroupId,
+                dismissCollapseScale = dismissCollapseScale,
+                screenW = safeW,
+                isPreviewMode = isPreviewMode
+            )
+        } else 0f
+
+        val marginPx = LockscreenLayoutSpec.NOTIF_PUSH_MARGIN_DP * safeD
         val compactDateTopY = LockscreenLayoutSpec.COMPACT_DATE_TOP_DP * safeD
         val compactDateH = compactDateM?.heightPx ?: 0f
-        val compactClockTopY = if (isDetachedBelow) {
+        val autoCompactClockTopY = if (isDetachedBelow) {
             max(safeTopPx, LockscreenLayoutSpec.COMPACT_DATE_TOP_DP * safeD)
         } else {
             LockscreenSceneRenderer.computeCompactClockTopPx(hasExternalDate, compactDateH, safeD)
         }
-        val clockMCompact = clockStyle.measure(
-            mCtxIdle.copy(notificationProgress = 1f, clockTopY = compactClockTopY, collisionMap = null),
+
+        val clockMVertMin = clockStyle.measure(
+            mCtxIdle.copy(notificationProgress = 0.72f, clockTopY = autoCompactClockTopY, collisionMap = null),
             config
         )
-        val compactClockBottomY = compactClockTopY + max(clockMCompact.contentHeightPx, clockMCompact.notificationCollapsedHeightPx)
+        val vertMinClockH = clockMVertMin.contentHeightPx
+
+        val clockMCompact = clockStyle.measure(
+            mCtxIdle.copy(notificationProgress = 1f, clockTopY = autoCompactClockTopY, collisionMap = null),
+            config
+        )
+        val compactClockH = max(clockMCompact.contentHeightPx, clockMCompact.notificationCollapsedHeightPx)
+        val compactHalfW = clockMCompact.contentWidthPx / 2f
+
+        val minCompactClockTop = when {
+            hasExternalDate && config.dateAttached -> max(safeTopPx, compactDateTopY) + compactDateH + LockscreenLayoutSpec.COMPACT_DATE_CLOCK_GAP_DP * safeD
+            hasExternalDate && !config.dateAttached && !isDetachedBelow -> max(safeTopPx, compactDateTopY + compactDateH + 10f * safeD)
+            else -> max(safeTopPx, LockscreenLayoutSpec.COMPACT_DATE_TOP_DP * safeD)
+        }
+        val reserveBelowCompact = if (hasVisibleNotifs && notifStyle.collapsesClockWhenNotifsPresent) {
+            baseNotifH + 12f * safeD + if (isDetachedBelow) (compactDateH + detachedGapPx) else 0f
+        } else 0f
+        val maxCompactClockTop = (notifMaxBottomPx - reserveBelowCompact - compactClockH).coerceAtLeast(minCompactClockTop)
+        val targetCompactClockTopY = if (config.notifClockY >= 0f) {
+            (config.notifClockY * safeD).coerceIn(minCompactClockTop, maxCompactClockTop)
+        } else {
+            autoCompactClockTopY.coerceIn(minCompactClockTop, maxCompactClockTop)
+        }
+
+        val minCompactX = (-safeW / 2f + compactHalfW + sideSafePx).coerceAtMost(0f)
+        val maxCompactX = (safeW / 2f - compactHalfW - sideSafePx - extraRightPx).coerceAtLeast(minCompactX)
+        val hasCustomNotifClock = config.notifClockY >= 0f || abs(config.notifClockX) > 0.01f
+        val targetCompactOffsetX = if (hasCustomNotifClock) (config.notifClockX * safeD).coerceIn(minCompactX, maxCompactX) else 0f
+        val targetCompactClockCenterX = (safeW / 2f) + targetCompactOffsetX
+
+        val compactClockBottomY = targetCompactClockTopY + compactClockH
         val compactHeaderBottom = if (isDetachedBelow) {
             compactClockBottomY + detachedGapPx + compactDateH
         } else {
@@ -341,26 +399,9 @@ object LockscreenLayoutSolver {
             (unusedTopSpace / totalRecoverable).coerceIn(0f, 0.85f)
         } else 0f
 
-        val notifStyle = NotificationStyle.fromId(config.notificationStyle)
-        val hasVisibleNotifs = !isEditMode && !isAmbient && groups.isNotEmpty() &&
-            notifStyle != NotificationStyle.STOCK && notifStyle != NotificationStyle.HIDDEN
-
-        val isStackCardStyle = notifStyle == NotificationStyle.GROUPED_CARDS ||
-            notifStyle == NotificationStyle.CAPSULE_PILLS ||
-            notifStyle == NotificationStyle.FLUID_STEPPED
-
-        val baseNotifH = if (hasVisibleNotifs) {
-            NotificationKitRenderer.measureTotalHeightPx(
-                groups = groups,
-                config = config,
-                density = safeD,
-                expandedGroupId = expandedGroupId,
-                expandProgress = expandProgress,
-                dismissingGroupId = dismissingGroupId,
-                dismissCollapseScale = dismissCollapseScale,
-                screenW = safeW
-            )
-        } else 0f
+        val idleBodyH = (idleHeaderBottom - idleClockTopY).coerceAtLeast(compactClockH)
+        val vertMinBodyH = if (isDetachedBelow) (vertMinClockH + detachedGapPx + compactDateH) else vertMinClockH
+        val compactBodyH = if (isDetachedBelow) (compactClockH + detachedGapPx + compactDateH) else compactClockH
 
         val stretchEvalRect: RectF = if (clockStyle.needsCollisionMap(config)) {
             val unstretchedM = clockStyle.measure(mCtxIdle.copy(collisionMap = null), config)
@@ -373,45 +414,68 @@ object LockscreenLayoutSolver {
         } else {
             idleClockRect
         }
-        
-        val marginPx = LockscreenLayoutSpec.NOTIF_PUSH_MARGIN_DP * safeD
+
         val targetCollapseProgress: Float = if (!hasVisibleNotifs) {
             0f
         } else if (notifStyle.collapsesClockWhenNotifsPresent) {
-            val freeBelowIdle = (notifMaxBottomPx - idleHeaderBottom).coerceAtLeast(0f)
             val neededH = baseNotifH + marginPx
-            val shortfall = (neededH - freeBelowIdle).coerceAtLeast(0f)
-            val shortfallP = (shortfall / totalRecoverable).coerceIn(0f, 1f)
-
-            val naturalBalanceLift = if (unusedTopSpace > 24f * safeD) {
-                (liftSplit * 0.82f).coerceIn(0f, liftSplit)
-            } else 0f
-
-            val maxCards = config.notificationMaxCards.coerceIn(1, 5)
-            val visibleCount = min(groups.size, maxCards)
-            val countShrinkP = if (visibleCount <= 1) {
-                0f
+            if (config.notifClockY >= 0f) {
+                val availClockBodyH = (notifMaxBottomPx - neededH - targetCompactClockTopY).coerceAtLeast(compactBodyH)
+                val sizeTarget = when {
+                    availClockBodyH >= idleBodyH -> 0f
+                    availClockBodyH >= vertMinBodyH -> {
+                        val frac = ((idleBodyH - availClockBodyH) / (idleBodyH - vertMinBodyH).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        frac * 0.72f
+                    }
+                    else -> {
+                        val frac = ((vertMinBodyH - availClockBodyH) / (vertMinBodyH - compactBodyH).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        0.72f + frac * 0.28f
+                    }
+                }
+                (liftSplit + sizeTarget * (1f - liftSplit)).coerceIn(0f, 1f)
             } else {
-                val extra = when (visibleCount) {
-                    2 -> 0.44f
-                    3 -> 0.66f
-                    else -> 0.88f
-                } + (if (expandedGroupId != null) 0.10f * expandProgress else 0f)
-                liftSplit + extra.coerceIn(0f, 1f) * (1f - liftSplit)
+                val freeBelowIdle = (notifMaxBottomPx - idleHeaderBottom).coerceAtLeast(0f)
+                if (neededH <= freeBelowIdle) {
+                    0f
+                } else {
+                    val shortfall = neededH - freeBelowIdle
+                    if (shortfall <= unusedTopSpace && unusedTopSpace > 2f * safeD) {
+                        ((shortfall / unusedTopSpace).coerceIn(0f, 1f)) * liftSplit
+                    } else {
+                        val shortfallAfterLift = (shortfall - unusedTopSpace).coerceAtLeast(0f)
+                        val vertShrinkCap = (idleBodyH - vertMinBodyH).coerceAtLeast(1f)
+                        val horizShrinkCap = (vertMinBodyH - compactBodyH).coerceAtLeast(1f)
+                        val sizeTarget = if (shortfallAfterLift <= vertShrinkCap) {
+                            (shortfallAfterLift / vertShrinkCap).coerceIn(0f, 1f) * 0.72f
+                        } else {
+                            val extra = shortfallAfterLift - vertShrinkCap
+                            0.72f + (extra / horizShrinkCap).coerceIn(0f, 1f) * 0.28f
+                        }
+                        (liftSplit + sizeTarget * (1f - liftSplit)).coerceIn(0f, 1f)
+                    }
+                }
             }
-
-            maxOf(shortfallP, naturalBalanceLift, countShrinkP).coerceIn(0f, 1f)
         } else {
-            val overlaps = LockscreenSceneRenderer.shouldCollapseClockForObstacles(
-                groups = groups,
-                config = config,
-                screenW = safeW,
-                notifMaxBottomPx = notifMaxBottomPx,
-                density = safeD,
-                clockRect = stretchEvalRect,
-                dateRect = idleDateRect,
-                peekGroupId = peekGroupId
-            )
+            val overlaps = if (config.notificationY >= 0f) {
+                val customNotifTop = config.notificationY * safeD
+                val customNotifBottom = customNotifTop + baseNotifH
+                val pad = 8f * safeD
+                val minClearTop = max(safeTopPx, LockscreenLayoutSpec.COMPACT_DATE_TOP_DP * safeD)
+                val clearAbove = (idleClockRect.top - pad - baseNotifH) >= minClearTop
+                val clearBelow = (idleClockRect.bottom + pad + baseNotifH) <= notifMaxBottomPx
+                !clearAbove && !clearBelow && (customNotifBottom + pad > idleClockRect.top && customNotifTop - pad < idleClockRect.bottom)
+            } else {
+                LockscreenSceneRenderer.shouldCollapseClockForObstacles(
+                    groups = groups,
+                    config = config,
+                    screenW = safeW,
+                    notifMaxBottomPx = notifMaxBottomPx,
+                    density = safeD,
+                    clockRect = stretchEvalRect,
+                    dateRect = idleDateRect,
+                    peekGroupId = peekGroupId
+                )
+            }
             if (!overlaps) 0f else 1f
         }
 
@@ -429,10 +493,20 @@ object LockscreenLayoutSolver {
             sizeP = pClamped
         }
 
+        val posP = if (hasVisibleNotifs && (shouldCollapse || hasCustomNotifClock)) {
+            if (targetCollapseProgress > 0.02f) (rawP / targetCollapseProgress).coerceIn(0f, 1f)
+            else if (hasCustomNotifClock) 1f
+            else 0f
+        } else 0f
+
         val liftedClockTopY = idleClockTopY - (unusedTopSpace * liftP.coerceIn(0f, 1f))
-        var curClockTopY = liftedClockTopY + (compactClockTopY - liftedClockTopY) * sizeP
-        val curClockCenterX = idleClockCenterX + ((safeW / 2f) - idleClockCenterX) * sizeP
-        
+        var curClockTopY = if (hasCustomNotifClock && hasVisibleNotifs) {
+            idleClockTopY + (targetCompactClockTopY - idleClockTopY) * posP
+        } else {
+            liftedClockTopY + (targetCompactClockTopY - liftedClockTopY) * sizeP
+        }
+        val curClockCenterX = idleClockCenterX + (targetCompactClockCenterX - idleClockCenterX) * posP
+
         var curDateSp = idleDateSp
         var curDateM: AtAGlanceMeasureResult? = null
         var curDateCenterX = safeW / 2f
@@ -440,7 +514,12 @@ object LockscreenLayoutSolver {
         if (hasExternalDate) {
             curDateSp = idleDateSp + (LockscreenLayoutSpec.COMPACT_DATE_SIZE_SP - idleDateSp) * sizeP
             curDateM = AtAGlanceRenderer.measure(config, snap, safeD, curDateSp, safeW)
-            curDateCenterX = idleDateCenterX + ((safeW / 2f) - idleDateCenterX) * sizeP
+            val targetDateCX = if (config.dateAttached) targetCompactClockCenterX else (safeW / 2f)
+            val halfDateW = curDateM.widthPx / 2f
+            val minDateX = halfDateW + sideSafePx
+            val maxDateX = (safeW - halfDateW - sideSafePx).coerceAtLeast(minDateX)
+            curDateCenterX = (idleDateCenterX + (targetDateCX - idleDateCenterX) * posP).coerceIn(minDateX, maxDateX)
+
             if (config.dateAttached) {
                 val curGap = LockscreenSceneRenderer.computeAttachedDateGapDp(config, curDateSp) * safeD
                 val minClockWithCurDate = max(safeTopPx, compactDateTopY * liftP.coerceIn(0f, 1f) + safeTopPx * (1f - liftP.coerceIn(0f, 1f))) + curDateM.heightPx + curGap
@@ -448,7 +527,6 @@ object LockscreenLayoutSolver {
                 curDateTopY = (curClockTopY - curDateM.heightPx - curGap).coerceAtLeast(safeTopPx)
             } else if (!isDetachedBelow) {
                 curDateTopY = (idleDateTopY + (compactDateTopY - idleDateTopY) * liftP.coerceIn(0f, 1f)).coerceAtLeast(safeTopPx)
-                
                 val minClockBelowDate = curDateTopY + curDateM.heightPx + 10f * safeD
                 if (curClockTopY < minClockBelowDate) {
                     val pushNeed = minClockBelowDate - curClockTopY
@@ -507,7 +585,7 @@ object LockscreenLayoutSolver {
         } else {
             curClockRect
         }
-        
+
         var curDateRect: RectF? = null
         if (hasExternalDate && curDateM != null) {
             if (isDetachedBelow) {
@@ -527,7 +605,18 @@ object LockscreenLayoutSolver {
         val isCollapsingNotifMode = notifStyle.collapsesClockWhenNotifsPresent || shouldCollapse || pClamped > 0.02f
         var notifH = 0f
         var placement = NotifPlacementResult(notifMaxBottomPx, true)
+        var finalNotifCenterX = safeW / 2f
+
         if (hasVisibleNotifs) {
+            val notifW = NotificationKitRenderer.measureContentWidthPx(groups, config, safeD, safeW, isPreviewMode)
+            finalNotifCenterX = if (notifStyle == NotificationStyle.CAPSULE_PILLS || notifStyle == NotificationStyle.FLUID_STEPPED) {
+                val maxSpan = ((safeW - 2f * sideSafePx - notifW) / 2f).coerceAtLeast(16f * safeD)
+                (safeW / 2f) + (config.notificationX * safeD).coerceIn(-maxSpan, maxSpan)
+            } else {
+                val maxNotifShiftX = ((safeW - 2f * sideSafePx - notifW) / 2f).coerceAtLeast(0f)
+                (safeW / 2f) + (config.notificationX * safeD).coerceIn(-maxNotifShiftX, maxNotifShiftX)
+            }
+
             val openPeekH = if (isCollapsingNotifMode && peekGroupId != null && peekProgress > 0.05f) {
                 groups.firstOrNull { it.groupId == peekGroupId }?.let { grp ->
                     NotificationKitRenderer.measurePeekCardHeightPx(
@@ -536,63 +625,97 @@ object LockscreenLayoutSolver {
                 } ?: 0f
             } else 0f
             notifH = baseNotifH + openPeekH
-            placement = LockscreenSceneRenderer.resolveNonOverlappingNotifTopPx(
-                notifHeightPx = notifH,
-                maxBottomPx = notifMaxBottomPx,
-                density = safeD,
-                clockTopPx = effectiveClockBounds.top,
-                clockBottomPx = effectiveClockBounds.bottom,
-                dateTopPx = curDateRect?.top ?: -1f,
-                dateBottomPx = curDateRect?.bottom ?: -1f,
-                isCollapsingStyle = isCollapsingNotifMode,
-                clockRect = effectiveClockBounds,
-                dateRect = curDateRect,
-                centerInFreeSpace = isStackCardStyle
-            )
-        }
 
-            val aodStripH = 30f * safeD
-            val aodPlacement = if (groups.isNotEmpty()) {
+            placement = if (config.notificationY >= 0f) {
+                val minAllowedTop = max(safeTopPx, LockscreenLayoutSpec.COMPACT_DATE_TOP_DP * safeD)
+                val maxAllowedTop = (notifMaxBottomPx - notifH).coerceAtLeast(minAllowedTop)
+                val desiredTop = (config.notificationY * safeD).coerceIn(minAllowedTop, maxAllowedTop)
+                if (isCollapsingNotifMode) {
+                    val anchorBottom = max(effectiveClockBounds.bottom, curDateRect?.bottom ?: -1f)
+                    val minBelow = (anchorBottom + 12f * safeD).coerceAtMost(maxAllowedTop)
+                    val clampedTop = desiredTop.coerceIn(minBelow, maxAllowedTop)
+                    NotifPlacementResult(clampedTop, clampedTop >= anchorBottom + 6f * safeD)
+                } else {
+                    val pad = 10f * safeD
+                    val obsTop = if (curDateRect != null) min(effectiveClockBounds.top, curDateRect.top) else effectiveClockBounds.top
+                    val obsBot = if (curDateRect != null) max(effectiveClockBounds.bottom, curDateRect.bottom) else effectiveClockBounds.bottom
+                    val overlaps = (desiredTop + notifH + pad > obsTop) && (desiredTop - pad < obsBot)
+                    if (!overlaps) {
+                        NotifPlacementResult(desiredTop, true)
+                    } else {
+                        val obsCenter = (obsTop + obsBot) * 0.5f
+                        val candCenter = desiredTop + notifH * 0.5f
+                        val aboveTop = obsTop - pad - notifH
+                        val belowTop = obsBot + pad
+                        val resolvedTop = if (candCenter < obsCenter) {
+                            if (aboveTop >= minAllowedTop) aboveTop else belowTop.coerceIn(minAllowedTop, maxAllowedTop)
+                        } else {
+                            if (belowTop <= maxAllowedTop) belowTop else aboveTop.coerceIn(minAllowedTop, maxAllowedTop)
+                        }
+                        NotifPlacementResult(resolvedTop, (resolvedTop + notifH + 4f * safeD <= obsTop) || (resolvedTop >= obsBot + 4f * safeD))
+                    }
+                }
+            } else {
                 LockscreenSceneRenderer.resolveNonOverlappingNotifTopPx(
-                    notifHeightPx = aodStripH,
+                    notifHeightPx = notifH,
                     maxBottomPx = notifMaxBottomPx,
                     density = safeD,
                     clockTopPx = effectiveClockBounds.top,
                     clockBottomPx = effectiveClockBounds.bottom,
                     dateTopPx = curDateRect?.top ?: -1f,
                     dateBottomPx = curDateRect?.bottom ?: -1f,
-                    isCollapsingStyle = false,
+                    isCollapsingStyle = isCollapsingNotifMode,
                     clockRect = effectiveClockBounds,
-                    dateRect = curDateRect
-                ).topY
-            } else {
-                notifMaxBottomPx - aodStripH
+                    dateRect = curDateRect,
+                    centerInFreeSpace = isStackCardStyle
+                )
             }
-            return ResolvedLockscreenLayout(
-                safeTopPx = safeTopPx,
-                safeBottomPx = safeBottomPx,
-                notifMaxBottomPx = notifMaxBottomPx,
-                shouldCollapseClock = shouldCollapse,
-                clockMeasuredIdle = clockMIdle,
-                clockMeasuredCurrent = clockMCur,
-                clockCenterX = curClockCenterX,
-                clockTopY = curClockTopY,
-                clockBoundsEst = effectiveClockBounds,
-                hasExternalDate = hasExternalDate,
-                dateSizeSp = curDateSp,
-                dateMeasured = curDateM,
-                dateCenterX = curDateCenterX,
-                dateTopY = curDateTopY,
-                dateBoundsEst = curDateRect,
-                notifHeightPx = notifH,
-                notifTopY = placement.topY,
-                notifFitsWithoutOverlap = placement.fitsWithoutOverlap,
-                notifIsCollapsingMode = isCollapsingNotifMode,
-                maxClockStretchBottomPx = maxClockStretchBottomPx,
-                targetCollapseProgress = targetCollapseProgress,
-                clockSizeProgress = sizeP,
-                aodIconTopY = aodPlacement
-            )
+        }
+
+        val aodStripH = 30f * safeD
+        val aodPlacement = if (groups.isNotEmpty()) {
+            LockscreenSceneRenderer.resolveNonOverlappingNotifTopPx(
+                notifHeightPx = aodStripH,
+                maxBottomPx = notifMaxBottomPx,
+                density = safeD,
+                clockTopPx = effectiveClockBounds.top,
+                clockBottomPx = effectiveClockBounds.bottom,
+                dateTopPx = curDateRect?.top ?: -1f,
+                dateBottomPx = curDateRect?.bottom ?: -1f,
+                isCollapsingStyle = false,
+                clockRect = effectiveClockBounds,
+                dateRect = curDateRect
+            ).topY
+        } else {
+            notifMaxBottomPx - aodStripH
+        }
+
+        return ResolvedLockscreenLayout(
+            safeTopPx = safeTopPx,
+            safeBottomPx = safeBottomPx,
+            notifMaxBottomPx = notifMaxBottomPx,
+            shouldCollapseClock = shouldCollapse,
+            clockMeasuredIdle = clockMIdle,
+            clockMeasuredCurrent = clockMCur,
+            clockCenterX = curClockCenterX,
+            clockTopY = curClockTopY,
+            clockBoundsEst = effectiveClockBounds,
+            hasExternalDate = hasExternalDate,
+            dateSizeSp = curDateSp,
+            dateMeasured = curDateM,
+            dateCenterX = curDateCenterX,
+            dateTopY = curDateTopY,
+            dateBoundsEst = curDateRect,
+            notifHeightPx = notifH,
+            notifTopY = placement.topY,
+            notifFitsWithoutOverlap = placement.fitsWithoutOverlap,
+            notifIsCollapsingMode = isCollapsingNotifMode,
+            maxClockStretchBottomPx = maxClockStretchBottomPx,
+            targetCollapseProgress = targetCollapseProgress,
+            clockSizeProgress = sizeP,
+            aodIconTopY = aodPlacement,
+            notifCenterX = finalNotifCenterX
+        )
     }
 }
 
@@ -713,7 +836,7 @@ object LockscreenSceneRenderer {
             if (ideal + notifHeightPx <= maxBottomPx) {
                 if (centerInFreeSpace) {
                     val extraFree = (maxBottomPx - (ideal + notifHeightPx)).coerceAtLeast(0f)
-                    val balancedTop = ideal + (extraFree * 0.84f)
+                    val balancedTop = ideal + (extraFree * 0.30f)
                     return NotifPlacementResult(balancedTop, true)
                 }
                 return NotifPlacementResult(ideal, true)
@@ -1016,7 +1139,7 @@ object LockscreenSceneRenderer {
         val clampedClockX = workingCfg.clockX.coerceIn(minSafeClockX, maxSafeClockX)
         var clampedClockY = workingCfg.clockY.coerceIn(effectiveMinClockYDp, maxClockSafeYDp)
 
-        if (enforceNotifBand) {
+        if (enforceNotifBand && resolveDetachedOverlap) {
             val topBoundaryDp = if (isExternalDate && workingCfg.dateAttached) {
                 minSafeYDp + compoundDateOffsetDp
             } else {
@@ -1070,11 +1193,36 @@ object LockscreenSceneRenderer {
             }
         }
 
+        val clampedNotifClockX = if (workingCfg.notifClockY >= 0f || abs(workingCfg.notifClockX) > 0.01f) {
+            workingCfg.notifClockX.coerceIn(minSafeClockX, maxSafeClockX)
+        } else workingCfg.notifClockX
+
+        val clampedNotifClockY = if (workingCfg.notifClockY >= 0f) {
+            val minNotifClkY = if (isExternalDate && workingCfg.dateAttached) {
+                minSafeYDp + LockscreenLayoutSpec.COMPACT_DATE_SIZE_SP + 8f
+            } else {
+                minSafeYDp
+            }
+            val maxNotifClkY = (safeBottomDp - 64f).coerceAtLeast(minNotifClkY)
+            workingCfg.notifClockY.coerceIn(minNotifClkY, maxNotifClkY)
+        } else workingCfg.notifClockY
+
+        val clampedNotifY = if (workingCfg.notificationY >= 0f) {
+            val maxNotifBottomDp = computeNotificationsMaxBottomPx(screenH, density, udfpsY, udfpsRadius) / density
+            workingCfg.notificationY.coerceIn(minSafeYDp, (maxNotifBottomDp - 36f).coerceAtLeast(minSafeYDp))
+        } else workingCfg.notificationY
+
+        val clampedNotifX = workingCfg.notificationX.coerceIn(-halfScreenDp * 0.70f, halfScreenDp * 0.70f)
+
         return workingCfg.copy(
             clockX = clampedClockX,
             clockY = clampedClockY,
             dateX = finalDateX,
-            dateY = finalDateY
+            dateY = finalDateY,
+            notifClockX = clampedNotifClockX,
+            notifClockY = clampedNotifClockY,
+            notificationX = clampedNotifX,
+            notificationY = clampedNotifY
         )
     }
 
@@ -1133,7 +1281,8 @@ object LockscreenSceneRenderer {
             expandProgress = params.previewExpandProgress,
             udfpsY = params.udfpsY,
             udfpsRadius = params.udfpsRadius,
-            collisionMap = params.collisionMap
+            collisionMap = params.collisionMap,
+            isPreviewMode = params.isPreviewMode
         )
 
         val localBounds = RectF()
@@ -1285,25 +1434,30 @@ object LockscreenSceneRenderer {
         var hitLayoutOut = NotificationHitLayout()
         val previewNotifs = params.previewNotifications
         if (!previewNotifs.isNullOrEmpty() && params.showClock &&
-            notifStyle != NotificationStyle.STOCK && notifStyle != NotificationStyle.HIDDEN
+            (params.isPreviewMode || (notifStyle != NotificationStyle.STOCK && notifStyle != NotificationStyle.HIDDEN))
         ) {
             val effClockRect = if (!localBounds.isEmpty) localBounds else resolved.clockBoundsEst
             val effDateRect = dateBoundsRect ?: resolved.dateBoundsEst
-            val notifPlacement = resolveNonOverlappingNotifTopPx(
-                notifHeightPx = resolved.notifHeightPx,
-                maxBottomPx = resolved.notifMaxBottomPx,
-                density = params.density,
-                clockTopPx = effClockRect.top,
-                clockBottomPx = effClockRect.bottom,
-                dateTopPx = effDateRect?.top ?: -1f,
-                dateBottomPx = effDateRect?.bottom ?: -1f,
-                isCollapsingStyle = resolved.notifIsCollapsingMode,
-                clockRect = effClockRect,
-                dateRect = effDateRect,
-                centerInFreeSpace = (notifStyle == NotificationStyle.CAPSULE_PILLS ||
-                    notifStyle == NotificationStyle.FLUID_STEPPED ||
-                    notifStyle == NotificationStyle.GROUPED_CARDS)
-            )
+            val notifPlacement = if (cfg.notificationY >= 0f) {
+                NotifPlacementResult(resolved.notifTopY, resolved.notifFitsWithoutOverlap)
+            } else {
+                resolveNonOverlappingNotifTopPx(
+                    notifHeightPx = resolved.notifHeightPx,
+                    maxBottomPx = resolved.notifMaxBottomPx,
+                    density = params.density,
+                    clockTopPx = effClockRect.top,
+                    clockBottomPx = effClockRect.bottom,
+                    dateTopPx = effDateRect?.top ?: -1f,
+                    dateBottomPx = effDateRect?.bottom ?: -1f,
+                    isCollapsingStyle = resolved.notifIsCollapsingMode,
+                    clockRect = effClockRect,
+                    dateRect = effDateRect,
+                    centerInFreeSpace = (notifStyle == NotificationStyle.CAPSULE_PILLS ||
+                        notifStyle == NotificationStyle.FLUID_STEPPED ||
+                        notifStyle == NotificationStyle.GROUPED_CARDS ||
+                        notifStyle == NotificationStyle.STOCK)
+                )
+            }
 
             val effectiveBgOpacity = if (params.showBackground) params.bgOpacity else 0f
             val gatedPeekAlpha = if (resolved.shouldCollapseClock && notifP < 0.78f) {
@@ -1334,7 +1488,9 @@ object LockscreenSceneRenderer {
                 isNightMode = NotificationKitRenderer.isSystemNightMode(context),
                 clockAvoidRect = effClockRect,
                 peekAlphaScale = gatedPeekAlpha,
-                dateAvoidRect = effDateRect
+                dateAvoidRect = effDateRect,
+                isPreviewMode = params.isPreviewMode,
+                offsetX = resolved.notifCenterX - (realW / 2f)
             )
             notifBounds.set(hitLayoutOut.totalBounds)
         }
