@@ -1614,10 +1614,15 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
                     entryProgress = entryProgress,
                     isNightMode = NotificationKitRenderer.isSystemNightMode(context),
                     clockAvoidRect = clockRect,
-                    peekAlphaScale = if (isCollapsingNow && !style.collapsesClockWhenNotifsPresent && clockProgress < 0.78f) {
-                        peekAlphaScale * M3NotifPhysicsMath.windowedProgress(clockProgress, 0.22f, 0.78f)
-                    } else {
-                        peekAlphaScale
+                    peekAlphaScale = run {
+                        val collapseRatio = if (resolved != null && resolved.targetCollapseProgress > 0.01f) {
+                            (clockProgress / resolved.targetCollapseProgress).coerceIn(0f, 1f)
+                        } else 1f
+                        if (isCollapsingNow && !style.collapsesClockWhenNotifsPresent && collapseRatio < 0.78f) {
+                            peekAlphaScale * M3NotifPhysicsMath.windowedProgress(collapseRatio, 0.15f, 0.78f)
+                        } else {
+                            peekAlphaScale
+                        }
                     },
                     dateAvoidRect = dateRect,
                     offsetX = notifOffsetX

@@ -112,12 +112,14 @@ fun ClockStudioPreviewCard(
         label = "previewNotifExpand"
     )
     var previewPeekGroupId by remember(showNotificationPreview, currentNotifStyleId) { mutableStateOf<String?>(null) }
+    var previewClosingPeekGroupId by remember(showNotificationPreview, currentNotifStyleId) { mutableStateOf<String?>(null) }
     val animatedPeekProgress by animateFloatAsState(
         targetValue = if (previewPeekGroupId != null) 1f else 0f,
         animationSpec = spring(
             dampingRatio = 0.78f,
             stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
         ),
+        finishedListener = { v -> if (v == 0f) previewClosingPeekGroupId = null },
         label = "previewNotifPeek"
     )
     val animatedPeekAlpha by animateFloatAsState(
@@ -148,13 +150,16 @@ fun ClockStudioPreviewCard(
         state.lockscreenConfig,
         previewNotifGroups,
         previewPeekGroupId,
+        animatedPeekProgress,
         previewExpandedGroupId,
         previewCollapsingGroupId,
         animatedExpandProgress,
         glanceSnapshot,
         timeString,
         customTypeface,
-        collisionMapArray
+        collisionMapArray,
+        state.udfpsY.floatValue,
+        state.udfpsRadius.floatValue
     ) {
         LockscreenLayoutSolver.solve(
             context = context,
@@ -168,6 +173,7 @@ fun ClockStudioPreviewCard(
             snapshot = glanceSnapshot,
             groups = if (showNotificationPreview) previewNotifGroups.orEmpty() else emptyList(),
             peekGroupId = previewPeekGroupId,
+            peekProgress = animatedPeekProgress,
             expandedGroupId = previewExpandedGroupId ?: previewCollapsingGroupId,
             expandProgress = animatedExpandProgress,
             udfpsY = state.udfpsY.floatValue,
@@ -387,6 +393,11 @@ fun ClockStudioPreviewCard(
                 }
 
                 val curSolvedAtDown = latestSolvedLayout
+                var wasInNotifClockBranch = latestShowNotifPreview &&
+                    NotificationStyle.fromId(cfgAtDown.notificationStyle).collapsesClockWhenNotifsPresent &&
+                    latestNotifCollapseP > 0.05f
+                var wasNotifBelowClockAtDown = curSolvedAtDown.customClockAboveBlock ||
+                    NotificationStyle.fromId(cfgAtDown.notificationStyle).collapsesClockWhenNotifsPresent
                 rawClockX = cfgAtDown.clockX
                 rawClockY = cfgAtDown.clockY
                 rawNotifClockX = if (cfgAtDown.notifClockY >= 0f || abs(cfgAtDown.notifClockX) > 0.01f) {
@@ -404,9 +415,12 @@ fun ClockStudioPreviewCard(
                 rawNotifX = cfgAtDown.notificationX
                 rawNotifY = if (cfgAtDown.notificationY >= 0f) {
                     cfgAtDown.notificationY
+                } else if (curSolvedAtDown.notifHeightPx > 0f) {
+                    curSolvedAtDown.notifTopY / densityVal
+                } else if (!sharedNotifBounds.isEmpty) {
+                    sharedNotifBounds.top / densityVal
                 } else {
-                    if (!sharedNotifBounds.isEmpty) sharedNotifBounds.top / densityVal
-                    else curSolvedAtDown.notifTopY / densityVal
+                    (realH * 0.45f) / densityVal
                 }
 
                 do {
@@ -431,26 +445,42 @@ fun ClockStudioPreviewCard(
                             rawNotifY += deltaNativeDpY
 
                             val curStyleEnum = NotificationStyle.fromId(curCfg.notificationStyle)
+                            val isPeekStyle = curStyleEnum == NotificationStyle.ICONS_ONLY ||
+                                curStyleEnum == NotificationStyle.FROSTED_PILL
+                            val groupsNow = latestNotifGroups
                             val maxNotifShiftDp = if (curStyleEnum == NotificationStyle.CAPSULE_PILLS) {
                                 ((realW / densityVal) - 2f * LockscreenLayoutSpec.SIDE_SAFE_MARGIN_DP) * 0.45f
                             } else {
-                                val nw = if (!sharedNotifBounds.isEmpty) sharedNotifBounds.width() / densityVal else 180f
+                                val nw = if (isPeekStyle && groupsNow != null) {
+                                    NotificationKitRenderer.measureContentWidthPx(
+                                        groupsNow, curCfg, densityVal, realW, isPreviewMode = true
+                                    ) / densityVal
+                                } else if (!sharedNotifBounds.isEmpty) {
+                                    sharedNotifBounds.width() / densityVal
+                                } else 180f
                                 (((realW / densityVal) - 2f * LockscreenLayoutSpec.SIDE_SAFE_MARGIN_DP - nw) / 2f).coerceAtLeast(0f)
                             }
                             rawNotifX = rawNotifX.coerceIn(-maxNotifShiftDp, maxNotifShiftDp)
 
                             val solvedNow = latestSolvedLayout
-                            val isCollapsedMode = curStyleEnum.collapsesClockWhenNotifsPresent || latestNotifCollapseP > 0.05f
-                            val minNotifTopDp = if (isCollapsedMode) {
-                                val headerBot = max(
-                                    if (!sharedPathBounds.isEmpty) sharedPathBounds.bottom else solvedNow.clockBoundsEst.bottom,
-                                    solvedNow.dateBoundsEst?.bottom ?: 0f
-                                )
-                                ((headerBot / densityVal) + 10f).coerceAtLeast(minSafeYDp)
+                            val minBelowDp = (solvedNow.minNotifTopBelowCompactPx / densityVal).coerceAtLeast(minSafeYDp)
+                            if (!wasNotifBelowClockAtDown && rawNotifY >= minBelowDp) {
+                                wasNotifBelowClockAtDown = true
+                            }
+                            val minNotifTopDp = if (wasNotifBelowClockAtDown) {
+                                minBelowDp
                             } else {
                                 max(minSafeYDp, LockscreenLayoutSpec.COMPACT_DATE_TOP_DP)
                             }
-                            val notifHPx = if (!sharedNotifBounds.isEmpty) sharedNotifBounds.height() else solvedNow.notifHeightPx
+                            val notifHPx = if (isPeekStyle && groupsNow != null) {
+                                NotificationKitRenderer.measureTotalHeightPx(
+                                    groupsNow, curCfg, densityVal, screenW = realW, isPreviewMode = true
+                                )
+                            } else if (!sharedNotifBounds.isEmpty) {
+                                sharedNotifBounds.height()
+                            } else {
+                                solvedNow.notifHeightPx
+                            }
                             val maxNotifTopDp = ((solvedNow.notifMaxBottomPx - notifHPx) / densityVal).coerceAtLeast(minNotifTopDp)
                             rawNotifY = rawNotifY.coerceIn(minNotifTopDp, maxNotifTopDp)
 
@@ -503,7 +533,21 @@ fun ClockStudioPreviewCard(
                                 curStyle.onPinchZoom(curCfg, zoom)
                             } else curCfg
 
-                            if (latestShowNotifPreview && latestNotifCollapseP > 0.05f) {
+                            val useNotifClockBranch = latestShowNotifPreview &&
+                                NotificationStyle.fromId(curCfg.notificationStyle).collapsesClockWhenNotifsPresent &&
+                                latestNotifCollapseP > 0.05f
+                            if (useNotifClockBranch != wasInNotifClockBranch) {
+                                if (useNotifClockBranch) {
+                                    rawNotifClockX = rawClockX
+                                    rawNotifClockY = rawClockY
+                                } else {
+                                    rawClockX = rawNotifClockX
+                                    rawClockY = rawNotifClockY
+                                }
+                                wasInNotifClockBranch = useNotifClockBranch
+                            }
+
+                            if (useNotifClockBranch) {
                                 rawNotifClockX += deltaNativeDpX
                                 rawNotifClockY += deltaNativeDpY
                                 val solvedNow = latestSolvedLayout
@@ -514,7 +558,7 @@ fun ClockStudioPreviewCard(
                                 } else {
                                     max(minSafeYDp, LockscreenLayoutSpec.COMPACT_DATE_TOP_DP)
                                 }
-                                val maxClkY = ((solvedNow.notifMaxBottomPx - 48f * densityVal) / densityVal).coerceAtLeast(minClkY)
+                                val maxClkY = (solvedNow.maxNotifClockTopPx / densityVal).coerceAtLeast(minClkY)
                                 rawNotifClockY = rawNotifClockY.coerceIn(minClkY, maxClkY)
 
                                 val clamped = LockscreenSceneRenderer.clampConfigToScreen(
@@ -536,6 +580,13 @@ fun ClockStudioPreviewCard(
                             } else {
                                 rawClockX += deltaNativeDpX
                                 rawClockY += deltaNativeDpY
+                                val solvedNow = latestSolvedLayout
+                                if (latestShowNotifPreview && curCfg.notificationY >= 0f &&
+                                    solvedNow.customClockAboveBlock && solvedNow.notifHeightPx > 0f
+                                ) {
+                                    val maxClkY = (solvedNow.maxNotifClockTopPx / densityVal).coerceAtLeast(minSafeYDp)
+                                    rawClockY = rawClockY.coerceAtMost(maxClkY)
+                                }
                                 val clamped = LockscreenSceneRenderer.clampConfigToScreen(
                                     context = context,
                                     cfg = zoomedCfg.copy(clockX = rawClockX, clockY = rawClockY),
@@ -573,7 +624,13 @@ fun ClockStudioPreviewCard(
                                     }
                                     (curStyle == NotificationStyle.ICONS_ONLY || curStyle == NotificationStyle.FROSTED_PILL) &&
                                         hit?.kind == NotificationHitKind.ICON_PEEK && hit.groupId != null -> {
-                                        previewPeekGroupId = if (previewPeekGroupId == hit.groupId) null else hit.groupId
+                                        if (previewPeekGroupId == hit.groupId) {
+                                            previewClosingPeekGroupId = hit.groupId
+                                            previewPeekGroupId = null
+                                        } else {
+                                            previewClosingPeekGroupId = null
+                                            previewPeekGroupId = hit.groupId
+                                        }
                                     }
                                     (curStyle == NotificationStyle.GROUPED_CARDS ||
                                         curStyle == NotificationStyle.CAPSULE_PILLS ||
@@ -596,7 +653,7 @@ fun ClockStudioPreviewCard(
                         }
                         "DATE" -> {
                             previewExpandedGroupId?.let { previewCollapsingGroupId = it; previewExpandedGroupId = null }
-                            previewPeekGroupId = null
+                            previewPeekGroupId?.let { previewClosingPeekGroupId = it; previewPeekGroupId = null }
                             onDateClick()
                         }
                         else -> {
@@ -604,7 +661,7 @@ fun ClockStudioPreviewCard(
                                 onClockClick()
                             } else if (previewExpandedGroupId != null || previewPeekGroupId != null) {
                                 previewExpandedGroupId?.let { previewCollapsingGroupId = it; previewExpandedGroupId = null }
-                                previewPeekGroupId = null
+                                previewPeekGroupId?.let { previewClosingPeekGroupId = it; previewPeekGroupId = null }
                             } else {
                                 onClockClick()
                             }
@@ -726,6 +783,7 @@ fun ClockStudioPreviewCard(
                             previewCollapsingGroupId = previewCollapsingGroupId,
                             previewExpandProgress = animatedExpandProgress,
                             previewPeekGroupId = previewPeekGroupId,
+                            previewClosingPeekGroupId = previewClosingPeekGroupId,
                             previewPeekProgress = animatedPeekProgress,
                             previewPeekAlpha = animatedPeekAlpha,
                             isPreviewMode = true

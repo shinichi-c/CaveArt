@@ -344,6 +344,7 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
     private var rawNotifX = 0f
     private var rawNotifY = 0f
     private var isCollapsedModeAtDown = false
+    private var wasNotifBelowClockAtDown = true
     private var isSnappedCenter = false
 
     private val dashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -454,7 +455,9 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
                 lastX = event.x
                 lastY = event.y
                 val sceneNow = sceneProvider?.invoke()
-                isCollapsedModeAtDown = (sceneNow?.notificationProgress ?: 0f) > 0.05f
+                val styleNow = NotificationStyle.fromId(cfg.notificationStyle)
+                isCollapsedModeAtDown = styleNow.collapsesClockWhenNotifsPresent &&
+                    (sceneNow?.notificationProgress ?: 0f) > 0.05f
                 rawClockX = cfg.clockX
                 rawClockY = cfg.clockY
                 rawNotifClockX = if (cfg.notifClockY >= 0f || abs(cfg.notifClockX) > 0.01f) {
@@ -534,6 +537,26 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
                             (((CaveArtXposedModule.screenW / density) - 2f * LockscreenLayoutSpec.SIDE_SAFE_MARGIN_DP - nwDp) / 2f).coerceAtLeast(0f)
                         }
                         rawNotifX = rawNotifX.coerceIn(-maxShiftDp, maxShiftDp)
+                        val minBelowDp = LockscreenLayoutSpec.COMPACT_DATE_TOP_DP + 24f + 84f + LockscreenLayoutSpec.NOTIF_PUSH_MARGIN_DP + 4f
+                        if (!wasNotifBelowClockAtDown && rawNotifY >= minBelowDp) {
+                            wasNotifBelowClockAtDown = true
+                        }
+                        val minNotifTopDp = if (wasNotifBelowClockAtDown) {
+                            minBelowDp
+                        } else {
+                            LockscreenLayoutSpec.COMPACT_DATE_TOP_DP
+                        }
+                        val maxBottomDp = LockscreenSceneRenderer.computeNotificationsMaxBottomPx(
+                            CaveArtXposedModule.screenH, density, CaveArtXposedModule.cachedUdfpsY, CaveArtXposedModule.cachedUdfpsRadius
+                        ) / density
+                        val nbRect = lastSceneResult?.notificationBoundsOnScreen
+                        val notifHStripDp = if (stEnum == NotificationStyle.ICONS_ONLY || stEnum == NotificationStyle.FROSTED_PILL) {
+                            (if (stEnum == NotificationStyle.FROSTED_PILL) 42f else if (cfg.notificationIconsBackdrop) 40f else 30f)
+                        } else if (nbRect != null && !nbRect.isEmpty) {
+                            nbRect.height() / density
+                        } else 48f
+                        val maxNotifTopDp = (maxBottomDp - notifHStripDp).coerceAtLeast(minNotifTopDp)
+                        rawNotifY = rawNotifY.coerceIn(minNotifTopDp, maxNotifTopDp)
                         val clamped = clamp(cfg.copy(notificationX = rawNotifX, notificationY = rawNotifY), resolveOverlap = false)
                         rawNotifX = clamped.notificationX
                         rawNotifY = clamped.notificationY
@@ -561,28 +584,43 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
                         rawDateX = clamped.dateX
                         rawDateY = clamped.dateY
                         onConfigChanged(clamped)
-                    } else if (isCollapsedModeAtDown) {
-                        rawNotifClockX += dxDp
-                        rawNotifClockY += dyDp
-                        val clamped = clamp(cfg.copy(notifClockX = rawNotifClockX, notifClockY = rawNotifClockY), resolveOverlap = false)
-                        rawNotifClockX = clamped.notifClockX
-                        rawNotifClockY = clamped.notifClockY
-                        val snapThresholdDp = (CaveArtXposedModule.screenW * LockscreenLayoutSpec.MAGNETIC_SNAP_WIDTH_RATIO) / density
-                        val snapped = abs(clamped.notifClockX) < snapThresholdDp
-                        if (snapped && !isSnappedCenter) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                        isSnappedCenter = snapped
-                        onConfigChanged(clamped)
                     } else {
-                        rawClockX += dxDp
-                        rawClockY += dyDp
-                        val clamped = clamp(cfg.copy(clockX = rawClockX, clockY = rawClockY), resolveOverlap = false)
-                        rawClockX = clamped.clockX
-                        rawClockY = clamped.clockY
-                        val snapThresholdDp = (CaveArtXposedModule.screenW * LockscreenLayoutSpec.MAGNETIC_SNAP_WIDTH_RATIO) / density
-                        val snapped = abs(clamped.clockX) < snapThresholdDp
-                        if (snapped && !isSnappedCenter) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                        isSnappedCenter = snapped
-                        onConfigChanged(clamped)
+                        val styleNow = NotificationStyle.fromId(cfg.notificationStyle)
+                        val liveCollapsed = styleNow.collapsesClockWhenNotifsPresent &&
+                            ((sceneProvider?.invoke()?.notificationProgress ?: 0f) > 0.05f)
+                        if (liveCollapsed != isCollapsedModeAtDown) {
+                            if (liveCollapsed) {
+                                rawNotifClockX = rawClockX
+                                rawNotifClockY = rawClockY
+                            } else {
+                                rawClockX = rawNotifClockX
+                                rawClockY = rawNotifClockY
+                            }
+                            isCollapsedModeAtDown = liveCollapsed
+                        }
+                        if (isCollapsedModeAtDown) {
+                            rawNotifClockX += dxDp
+                            rawNotifClockY += dyDp
+                            val clamped = clamp(cfg.copy(notifClockX = rawNotifClockX, notifClockY = rawNotifClockY), resolveOverlap = false)
+                            rawNotifClockX = clamped.notifClockX
+                            rawNotifClockY = clamped.notifClockY
+                            val snapThresholdDp = (CaveArtXposedModule.screenW * LockscreenLayoutSpec.MAGNETIC_SNAP_WIDTH_RATIO) / density
+                            val snapped = abs(clamped.notifClockX) < snapThresholdDp
+                            if (snapped && !isSnappedCenter) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            isSnappedCenter = snapped
+                            onConfigChanged(clamped)
+                        } else {
+                            rawClockX += dxDp
+                            rawClockY += dyDp
+                            val clamped = clamp(cfg.copy(clockX = rawClockX, clockY = rawClockY), resolveOverlap = false)
+                            rawClockX = clamped.clockX
+                            rawClockY = clamped.clockY
+                            val snapThresholdDp = (CaveArtXposedModule.screenW * LockscreenLayoutSpec.MAGNETIC_SNAP_WIDTH_RATIO) / density
+                            val snapped = abs(clamped.clockX) < snapThresholdDp
+                            if (snapped && !isSnappedCenter) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            isSnappedCenter = snapped
+                            onConfigChanged(clamped)
+                        }
                     }
                 }
                 lastX = event.x

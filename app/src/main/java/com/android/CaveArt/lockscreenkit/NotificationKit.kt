@@ -900,7 +900,7 @@ object NotificationKitRenderer {
                 }
             }
             NotificationStyle.HIDDEN -> if (isPreviewMode) 38f * density else 0f
-            NotificationStyle.ICONS_ONLY -> if (config.notificationIconsBackdrop) 38f * density else 30f * density
+            NotificationStyle.ICONS_ONLY -> if (config.notificationIconsBackdrop) 40f * density else 30f * density
             NotificationStyle.FROSTED_PILL -> 42f * density
             NotificationStyle.CAPSULE_PILLS -> {
                 val sidePad = NotificationThemeSpec.CARD_SIDE_PADDING_DP * density
@@ -1714,7 +1714,7 @@ private fun drawIconsOnly(
         val useColored = config.notificationColoredIcons && !isDozing
         val iconSz = if (useColored) 21f * density else 19f * density
         val itemGap = if (useColored) 13f * density else 15f * density
-        val rowH = if (useBackdrop) 38f * density else 30f * density
+        val rowH = if (useBackdrop) 40f * density else 30f * density
         val padH = if (useBackdrop) 16f * density else 10f * density
 
         metaPaint.textSize = 12f * density
@@ -1999,18 +1999,16 @@ private fun drawIconsOnly(
         val belowClear = belowFits && !hitsObstacle(belowRect)
         val aboveClear = aboveFits && !hitsObstacle(aboveRect)
 
-        val anchorIsBelowClock = clockAvoidRect != null && !clockAvoidRect.isEmpty &&
-            anchorRowRect.top >= (clockAvoidRect.bottom - 4f * density)
         val placeBelow = when {
             belowClear -> true
             aboveClear -> false
-            anchorIsBelowClock -> true
-            belowFits -> true
-            aboveFits -> false
-            else -> true
+            belowFits && !aboveFits -> true
+            aboveFits && !belowFits -> false
+            belowFits && aboveFits -> true
+            else -> (maxBottomY - anchorRowRect.bottom) >= (anchorRowRect.top - minTop)
         }
         val cardTop = if (placeBelow) {
-            belowTop.coerceAtMost((maxBottomY - cardH).coerceAtLeast(minTop))
+            belowTop.coerceAtMost((maxBottomY - cardH).coerceAtLeast(belowTop))
         } else {
             aboveTop.coerceAtLeast(minTop)
         }
