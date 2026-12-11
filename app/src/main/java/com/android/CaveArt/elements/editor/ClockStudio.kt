@@ -640,6 +640,10 @@ fun ClockStudio(
                                                     config = state.lockscreenConfig,
                                                     onConfigChange = { next -> state.updateConfig { next } },
                                                     onCustomAction = { actionId ->
+                                                        if (actionId == "at_a_glance") {
+                                                            showDateCustomizeSheet = true
+                                                            return@CompactQuickChipsStrip
+                                                        }
                                                         scope.launch(Dispatchers.Default) {
                                                             val updated = activeStyle.onAction(
                                                                 actionId = actionId,

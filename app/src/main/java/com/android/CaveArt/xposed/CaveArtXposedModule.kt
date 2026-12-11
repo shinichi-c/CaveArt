@@ -459,9 +459,10 @@ class CaveArtXposedModule : XposedModule() {
 
         fun publishLocalWeather(ctx: Context, data: AtAGlanceWeatherData) {
             AtAGlanceDataCollector.updateCachedWeather(data)
-            activeDate?.post {
+            (activeStage ?: activeClock ?: activeDate)?.post {
                 activeDate?.updateTimeDirectly()
                 computeEffectiveMargins(ctx)
+                activeStage?.applySynchronizedFrame()
                 activeClock?.updateInterpolatedPositions()
                 activeClock?.invalidate()
                 activeNotifsView?.invalidate()
@@ -501,10 +502,10 @@ class CaveArtXposedModule : XposedModule() {
         fun extractWeatherFromSmartspaceTargets(ctx: Context, targets: List<*>?) {
             if (targets.isNullOrEmpty()) return
             try {
+                var foundEventText: String? = null
                 for (item in targets) {
                     if (item == null) continue
                     val featureType = item.javaClass.getMethod("getFeatureType").invoke(item) as? Int ?: -1
-                    if (featureType != 1 && featureType != 10) continue
 
                     val headerAction = try {
                         item.javaClass.getMethod("getHeaderAction").invoke(item)
@@ -514,35 +515,49 @@ class CaveArtXposedModule : XposedModule() {
                     } catch (_: Throwable) { null }
 
                     val title = headerAction?.javaClass?.getMethod("getTitle")?.invoke(headerAction)?.toString()
+                        ?: baseAction?.javaClass?.getMethod("getTitle")?.invoke(baseAction)?.toString()
                     val subtitle = headerAction?.javaClass?.getMethod("getSubtitle")?.invoke(headerAction)?.toString()
                         ?: baseAction?.javaClass?.getMethod("getSubtitle")?.invoke(baseAction)?.toString()
                     val contentDesc = headerAction?.javaClass?.getMethod("getContentDescription")?.invoke(headerAction)?.toString()
+                        ?: baseAction?.javaClass?.getMethod("getContentDescription")?.invoke(baseAction)?.toString()
 
-                    val tempC = AtAGlanceDataCollector.parseTemperatureCelsius(title)
-                        ?: AtAGlanceDataCollector.parseTemperatureCelsius(contentDesc)
-                        ?: AtAGlanceDataCollector.parseTemperatureCelsius(subtitle)
-                        ?: continue
+                    if (featureType == 1 || featureType == 10) {
+                        val tempC = AtAGlanceDataCollector.parseTemperatureCelsius(title)
+                            ?: AtAGlanceDataCollector.parseTemperatureCelsius(contentDesc)
+                            ?: AtAGlanceDataCollector.parseTemperatureCelsius(subtitle)
+                        if (tempC != null) {
+                            val descText = listOfNotNull(contentDesc, subtitle, title)
+                                .firstOrNull { it.isNotBlank() && !it.trim().matches(Regex("""-?\d+°.*""")) }
+                            val code = AtAGlanceDataCollector.parseWeatherConditionToCode(descText)
+                            val summary = descText?.take(24)?.trim()
+                                ?.ifBlank { AtAGlanceDataCollector.weatherSummaryForCode(code) }
+                                ?: AtAGlanceDataCollector.weatherSummaryForCode(code)
 
-                    val descText = listOfNotNull(contentDesc, subtitle, title)
-                        .firstOrNull { it.isNotBlank() && !it.trim().matches(Regex("""-?\d+°.*""")) }
-                    val code = AtAGlanceDataCollector.parseWeatherConditionToCode(descText)
-                    val summary = descText?.take(24)?.trim()
-                        ?.ifBlank { AtAGlanceDataCollector.weatherSummaryForCode(code) }
-                        ?: AtAGlanceDataCollector.weatherSummaryForCode(code)
-
-                    publishLocalWeather(
-                        ctx,
-                        AtAGlanceWeatherData(
-                            tempC = tempC,
-                            weatherCode = code,
-                            isDay = AtAGlanceDataCollector.isCurrentlyDaytime(),
-                            summary = summary,
-                            source = "System Smartspace",
-                            updatedAtMs = System.currentTimeMillis()
-                        )
-                    )
-                    return
+                            publishLocalWeather(
+                                ctx,
+                                AtAGlanceWeatherData(
+                                    tempC = tempC,
+                                    weatherCode = code,
+                                    isDay = AtAGlanceDataCollector.isCurrentlyDaytime(),
+                                    summary = summary,
+                                    source = "System Smartspace",
+                                    updatedAtMs = System.currentTimeMillis()
+                                )
+                            )
+                        }
+                    } else if (featureType != 0 && foundEventText == null) {
+                        val cleanTitle = title?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
+                        val cleanSub = subtitle?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
+                        if (cleanTitle != null) {
+                            foundEventText = if (cleanSub != null && !cleanSub.equals(cleanTitle, ignoreCase = true)) {
+                                "$cleanTitle • $cleanSub"
+                            } else {
+                                cleanTitle
+                            }
+                        }
+                    }
                 }
+                AtAGlanceDataCollector.updateCachedSmartspace(foundEventText)
             } catch (_: Throwable) {}
         }
 
@@ -1507,6 +1522,17 @@ class CaveArtXposedModule : XposedModule() {
                             activeDate = myCustomDate
                             activeNotifsView = myCustomNotifs
 
+                            AtAGlanceDataCollector.ensureTorchListener(context)
+                            AtAGlanceDataCollector.onTorchStateChanged = {
+                                stage.post {
+                                    myCustomDate.updateTimeDirectly()
+                                    computeEffectiveMargins(context)
+                                    stage.applySynchronizedFrame()
+                                    myCustomClock.invalidate()
+                                    myCustomNotifs.invalidate()
+                                }
+                            }
+
                             computeEffectiveMargins(context)
                             stage.applySynchronizedFrame()
 
@@ -1556,6 +1582,7 @@ class CaveArtXposedModule : XposedModule() {
                                 addAction(Intent.ACTION_WALLPAPER_CHANGED)
                                 addAction(AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED)
                                 addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
+                                addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
                                 addAction(Intent.ACTION_BATTERY_CHANGED)
                                 addAction(Intent.ACTION_USER_PRESENT)
                                 addAction(Intent.ACTION_SCREEN_ON)
@@ -1595,9 +1622,13 @@ class CaveArtXposedModule : XposedModule() {
                                         "com.android.CaveArt.UPDATE_AT_A_GLANCE",
                                         AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED,
                                         NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED,
+                                        PowerManager.ACTION_POWER_SAVE_MODE_CHANGED,
                                         Intent.ACTION_BATTERY_CHANGED -> {
+                                            AtAGlanceDataCollector.invalidateCache()
                                             if (!isEditModeActive) {
                                                 myCustomDate.updateTimeDirectly()
+                                                computeEffectiveMargins(context)
+                                                activeStage?.applySynchronizedFrame()
                                                 myCustomClock.updateInterpolatedPositions()
                                                 myCustomClock.invalidate()
                                                 myCustomNotifs.invalidate()
@@ -1650,6 +1681,7 @@ class CaveArtXposedModule : XposedModule() {
                                         Intent.ACTION_TIME_TICK,
                                         Intent.ACTION_USER_PRESENT,
                                         Intent.ACTION_SCREEN_ON -> {
+                                            AtAGlanceDataCollector.invalidateCache()
                                             if (intent.action == Intent.ACTION_USER_PRESENT) {
                                                 downInsideNotifs = false
                                                 isBouncerShowing = false
@@ -2133,9 +2165,7 @@ class IndependentDateView(context: Context) : View(context) {
     override fun onTouchEvent(event: MotionEvent?): Boolean = false
 
     fun currentSnapshotOrCollect(): AtAGlanceSnapshot {
-        if (snapshot.dateText.isEmpty()) {
-            snapshot = AtAGlanceDataCollector.collect(context, clockConfig)
-        }
+        snapshot = AtAGlanceDataCollector.collect(context, clockConfig)
         return snapshot
     }
 
@@ -2639,6 +2669,8 @@ class VectorTextClock(context: Context) : TextClock(context) {
         val dateString = ClockTypefaceResolver.formatDate(now, clockConfig.dateFormat)
         val tf = ClockTypefaceResolver.resolve(context, clockConfig.font)
 
+        val snap = CaveArtXposedModule.activeDate?.currentSnapshotOrCollect()
+            ?: AtAGlanceDataCollector.collect(context, clockConfig, now)
         val ctx = ClockMeasureContext(
             context = context,
             screenW = CaveArtXposedModule.screenW,
@@ -2647,7 +2679,8 @@ class VectorTextClock(context: Context) : TextClock(context) {
             typeface = tf,
             timeString = timeString,
             dateString = dateString,
-            notificationProgress = notificationProgress
+            notificationProgress = notificationProgress,
+            atGlanceSnapshot = snap
         )
         return activeStyle().measure(ctx, clockConfig).also {
             lastTopPadPx = it.topPadPx
@@ -2873,6 +2906,8 @@ class VectorTextClock(context: Context) : TextClock(context) {
         val dateString = ClockTypefaceResolver.formatDate(now, clockConfig.dateFormat)
         val style = activeStyle()
 
+        val snap = CaveArtXposedModule.activeDate?.currentSnapshotOrCollect()
+            ?: AtAGlanceDataCollector.collect(context, clockConfig, now)
         val measureResult = style.measure(
             ClockMeasureContext(
                 context = context,
@@ -2882,7 +2917,8 @@ class VectorTextClock(context: Context) : TextClock(context) {
                 typeface = tf,
                 timeString = timeString,
                 dateString = dateString,
-                notificationProgress = notificationProgress
+                notificationProgress = notificationProgress,
+                atGlanceSnapshot = snap
             ),
             clockConfig
         )
@@ -2930,7 +2966,8 @@ class VectorTextClock(context: Context) : TextClock(context) {
             depthMask = depthMaskBitmap,
             rawDepthMap = rawDepthBitmap,
             zoomFactor = telemetryZoom,
-            safeBottomPx = safeStretchBottomPx
+            safeBottomPx = safeStretchBottomPx,
+            atGlanceSnapshot = snap
         )
 
         val renderRes = ClockEngine.renderForSystemUI(canvas, style, frame, clockConfig)

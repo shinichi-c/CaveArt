@@ -187,7 +187,8 @@ object ClockEngine {
                 typeface = frame.typeface,
                 timeString = frame.timeString,
                 dateString = frame.dateString,
-                notificationProgress = frame.notificationProgress
+                notificationProgress = frame.notificationProgress,
+                atGlanceSnapshot = frame.atGlanceSnapshot
             ),
             config
         )

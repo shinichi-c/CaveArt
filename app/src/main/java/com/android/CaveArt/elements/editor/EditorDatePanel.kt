@@ -22,6 +22,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.android.CaveArt.lockscreenkit.AtAGlanceDataCollector
 import com.android.CaveArt.lockscreenkit.AtAGlanceStyle
+import com.android.CaveArt.lockscreenkit.ClockDatePolicy
+import com.android.CaveArt.lockscreenkit.ClockEngine
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -36,6 +38,10 @@ fun EditorDatePanel(
     val view = LocalView.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+    val activeStyle = remember(state.lockscreenConfig.styleId) {
+        ClockEngine.getStyle(state.lockscreenConfig.styleId)
+    }
+    val isExternalDate = activeStyle.datePolicy(state.lockscreenConfig) == ClockDatePolicy.EXTERNAL_STANDARD
     val snapshot = remember(state.lockscreenConfig) {
         AtAGlanceDataCollector.collect(context, state.lockscreenConfig)
     }
@@ -86,29 +92,50 @@ fun EditorDatePanel(
             AnimatedVisibility(visible = state.lockscreenConfig.atGlanceEnabled) {
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     StaggeredRow(1) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column {
-                                Text(
-                                    "Attach to Clock",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    "Anchor widget directly above clock",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                        if (isExternalDate) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column {
+                                    Text(
+                                        "Attach to Clock",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        "Anchor widget directly above clock",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = state.lockscreenConfig.dateAttached,
+                                    onCheckedChange = { attached ->
+                                        state.updateConfig { it.copy(dateAttached = attached) }
+                                    }
                                 )
                             }
-                            Switch(
-                                checked = state.lockscreenConfig.dateAttached,
-                                onCheckedChange = { attached ->
-                                    state.updateConfig { it.copy(dateAttached = attached) }
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Widgets, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                                    Text(
+                                        text = "Rendered natively inside ${activeStyle.name} clock design",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
                                 }
-                            )
+                            }
                         }
                     }
 

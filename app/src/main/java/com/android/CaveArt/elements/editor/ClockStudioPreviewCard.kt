@@ -386,6 +386,11 @@ fun ClockStudioPreviewCard(
                 val hitDate = !hitNotifications && externalDateActive &&
                     down.position.y in (scaledDateTop - hitPad)..(scaledDateBottom + hitPad) &&
                     down.position.x in (scaledDateCenterX - scaledDateHalfW - hitPad)..(scaledDateCenterX + scaledDateHalfW + hitPad)
+                val tappedIntegratedDate = !hitNotifications && !hitDate &&
+                    styleAtDown.datePolicy(cfgAtDown) == ClockDatePolicy.INTEGRATED_BY_STYLE &&
+                    !sharedPathBounds.isEmpty &&
+                    tapNativeX in sharedPathBounds.left..sharedPathBounds.right &&
+                    tapNativeY in (sharedPathBounds.bottom - 68f * densityVal)..(sharedPathBounds.bottom + 8f * densityVal)
                 val activeDrag = when {
                     hitNotifications -> "NOTIFS"
                     hitDate -> "DATE"
@@ -662,6 +667,8 @@ fun ClockStudioPreviewCard(
                             } else if (previewExpandedGroupId != null || previewPeekGroupId != null) {
                                 previewExpandedGroupId?.let { previewCollapsingGroupId = it; previewExpandedGroupId = null }
                                 previewPeekGroupId?.let { previewClosingPeekGroupId = it; previewPeekGroupId = null }
+                            } else if (tappedIntegratedDate) {
+                                onDateClick()
                             } else {
                                 onClockClick()
                             }

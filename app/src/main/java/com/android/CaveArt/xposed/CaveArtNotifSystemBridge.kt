@@ -19,6 +19,7 @@ import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.LruCache
+import com.android.CaveArt.lockscreenkit.AtAGlanceDataCollector
 import com.android.CaveArt.lockscreenkit.LockNotifAction
 import com.android.CaveArt.lockscreenkit.LockNotifAppGroup
 import com.android.CaveArt.lockscreenkit.LockNotifMessage
@@ -1093,6 +1094,8 @@ object CaveArtNotifSystemBridge {
         val pm = context.packageManager
         val density = context.resources.displayMetrics.density
         val avatarPx = (40f * density).toInt().coerceIn(40, 112)
+        var transportTitle: String? = null
+        var transportArtist: String? = null
 
         for ((sbn, entryRanking) in rawEntries) {
             val n = sbn.notification ?: continue
@@ -1110,7 +1113,18 @@ object CaveArtNotifSystemBridge {
 
             val isSummary = (n.flags and Notification.FLAG_GROUP_SUMMARY) != 0
             if (isSummary && groupsWithChildren.contains(sbn.groupKey)) continue
-            if (n.category == Notification.CATEGORY_TRANSPORT) continue
+            if (n.category == Notification.CATEGORY_TRANSPORT) {
+                if (transportTitle == null) {
+                    val ex = n.extras
+                    val t = ex?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()
+                    val a = ex?.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()
+                    if (!t.isNullOrBlank()) {
+                        transportTitle = t
+                        transportArtist = a?.takeIf { it.isNotBlank() }
+                    }
+                }
+                continue
+            }
 
             val pkg = sbn.packageName ?: continue
             val extras = n.extras
@@ -1232,6 +1246,8 @@ object CaveArtNotifSystemBridge {
             val groupId = "$pkg:${sbn.user}"
             byApp.getOrPut(groupId) { mutableListOf() }.add(sbn to msg)
         }
+
+        AtAGlanceDataCollector.updateMediaFallback(transportTitle, transportArtist)
 
         if (byApp.isEmpty()) return emptyList()
 

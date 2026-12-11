@@ -181,7 +181,8 @@ data class ClockMeasureContext(
     val notificationProgress: Float = 0f,
     val clockTopY: Float = 0f,
     val safeBottomPx: Float = screenH,
-    val collisionMap: FloatArray? = null
+    val collisionMap: FloatArray? = null,
+    val atGlanceSnapshot: AtAGlanceSnapshot? = null
 )
 
 data class ClockMeasureResult(
@@ -210,7 +211,8 @@ data class ClockFrameContext(
     val depthMask: Bitmap? = null,
     val rawDepthMap: Bitmap? = null,
     val zoomFactor: Float = 1.10f,
-    val safeBottomPx: Float = screenH
+    val safeBottomPx: Float = screenH,
+    val atGlanceSnapshot: AtAGlanceSnapshot? = null
 )
 
 data class ClockRenderResult(

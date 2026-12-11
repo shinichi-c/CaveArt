@@ -71,7 +71,8 @@ class AdaptiveVectorClockStyle : BaseClockStyle() {
                 QuickChipItem.ToggleChip("dual_tone", "Dual Tone", true),
                 QuickChipItem.ToggleChip("depth", "Depth", true, globalBinding = "depth"),
                 QuickChipItem.ToggleChip("stretch", "Adaptive", false),
-                QuickChipItem.ActionChip("auto_fit", "Auto Fit", ClockIcon.TUNE)
+                QuickChipItem.ActionChip("auto_fit", "Auto Fit", ClockIcon.TUNE),
+                QuickChipItem.ActionChip("at_a_glance", "At a Glance", ClockIcon.DATE)
             )
         )
     )

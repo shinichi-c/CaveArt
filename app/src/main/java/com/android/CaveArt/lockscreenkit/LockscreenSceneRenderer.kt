@@ -244,7 +244,8 @@ object LockscreenLayoutSolver {
             notificationProgress = 0f,
             clockTopY = idleTopRaw,
             safeBottomPx = safeBottomPx,
-            collisionMap = collisionMap
+            collisionMap = collisionMap,
+            atGlanceSnapshot = snap
         )
         val clockMIdle = clockStyle.measure(mCtxIdle, config)
         val halfClockW = clockMIdle.contentWidthPx / 2f
@@ -1166,6 +1167,7 @@ object LockscreenSceneRenderer {
         val minFreeNotifDp = if (enforceNotifBand) rules.minFreeNotifBandDp else 0f
         val extraRightDp = if (bypass) 0f else rules.extraRightReserveDp
 
+        val snapshot = snapshotOverride ?: AtAGlanceDataCollector.collect(context, cfg, now)
         val mCtx = ClockMeasureContext(
             context = context,
             screenW = screenW,
@@ -1175,10 +1177,9 @@ object LockscreenSceneRenderer {
             timeString = timeStr,
             dateString = dateStr,
             clockTopY = cfg.clockY * density,
-            safeBottomPx = safeBottomPx
+            safeBottomPx = safeBottomPx,
+            atGlanceSnapshot = snapshot
         )
-
-        val snapshot = snapshotOverride ?: AtAGlanceDataCollector.collect(context, cfg, now)
         val isExternalDate = clockStyle.datePolicy(cfg) == ClockDatePolicy.EXTERNAL_STANDARD && cfg.atGlanceEnabled
 
         var workingCfg = cfg
@@ -1480,7 +1481,8 @@ object LockscreenSceneRenderer {
             depthMask = mask,
             rawDepthMap = params.rawDepthBitmap,
             zoomFactor = params.wallpaperZoom,
-            safeBottomPx = resolved.maxClockStretchBottomPx
+            safeBottomPx = resolved.maxClockStretchBottomPx,
+            atGlanceSnapshot = snapshot
         )
 
         var dateBoundsRect: RectF? = null

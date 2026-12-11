@@ -9,12 +9,14 @@ import android.content.IntentFilter
 import android.database.Cursor
 import android.graphics.*
 import android.hardware.camera2.CameraManager
+import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
+import android.os.PowerManager
 import android.text.TextPaint
 import android.text.TextUtils
 import android.text.format.DateFormat
@@ -41,7 +43,7 @@ enum class AtAGlanceStyle(val id: Int, val label: String) {
 
 enum class GlanceIconKind {
     NONE, SUN, MOON, PARTLY_CLOUDY, CLOUD, RAIN, STORM, SNOW, FOG,
-    ALARM, BOLT, MUSIC, DND, TORCH
+    ALARM, BOLT, MUSIC, DND, TORCH, POWER_SAVE, SMARTSPACE
 }
 
 data class AtAGlanceWeatherData(
@@ -63,7 +65,9 @@ data class AtAGlanceSnapshot(
     val mediaTitle: String? = null,
     val mediaArtist: String? = null,
     val isDndActive: Boolean = false,
-    val isFlashlightOn: Boolean = false
+    val isFlashlightOn: Boolean = false,
+    val isPowerSave: Boolean = false,
+    val smartspaceText: String? = null
 )
 
 data class AtAGlanceMeasureResult(
@@ -87,14 +91,70 @@ object AtAGlanceDataCollector {
     private var isTorchCurrentlyOn = false
 
     @Volatile
+    var onTorchStateChanged: ((Boolean) -> Unit)? = null
+
+    @Volatile
     private var cachedWeather: AtAGlanceWeatherData? = null
 
     @Volatile
     private var lastWeatherReadMs = 0L
 
+    @Volatile
+    private var cachedSmartspaceText: String? = null
+
+    @Volatile
+    private var lastSmartspaceMs = 0L
+
+    @Volatile
+    private var cachedMediaFallbackTitle: String? = null
+
+    @Volatile
+    private var cachedMediaFallbackArtist: String? = null
+
+    @Volatile
+    private var lastMediaFallbackMs = 0L
+
+    @Volatile
+    private var cachedSnapshot: AtAGlanceSnapshot? = null
+
+    @Volatile
+    private var cachedSnapshotKey: String = ""
+
+    @Volatile
+    private var cachedSnapshotMs: Long = 0L
+
+    fun invalidateCache() {
+        cachedSnapshotMs = 0L
+    }
+
     fun updateCachedWeather(data: AtAGlanceWeatherData?) {
         cachedWeather = data
         lastWeatherReadMs = System.currentTimeMillis()
+        invalidateCache()
+    }
+
+    fun updateCachedSmartspace(text: String?) {
+        val cleaned = text?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleaned != cachedSmartspaceText) {
+            cachedSmartspaceText = cleaned
+            lastSmartspaceMs = System.currentTimeMillis()
+            invalidateCache()
+        } else if (cleaned != null) {
+            lastSmartspaceMs = System.currentTimeMillis()
+        }
+    }
+
+    fun updateMediaFallback(title: String?, artist: String?) {
+        val t = title?.trim()?.takeIf { it.isNotEmpty() }
+        val a = artist?.trim()?.takeIf { it.isNotEmpty() }
+        if (t != cachedMediaFallbackTitle || a != cachedMediaFallbackArtist) {
+            cachedMediaFallbackTitle = t
+            cachedMediaFallbackArtist = a
+            lastMediaFallbackMs = System.currentTimeMillis()
+            invalidateCache()
+        } else if (t != null) {
+            lastMediaFallbackMs = System.currentTimeMillis()
+        }
     }
 
     fun parseWeatherConditionToCode(description: String?): Int {
@@ -133,10 +193,14 @@ object AtAGlanceDataCollector {
                 cm.registerTorchCallback(object : CameraManager.TorchCallback() {
                     override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
                         isTorchCurrentlyOn = enabled
+                        invalidateCache()
+                        onTorchStateChanged?.invoke(enabled)
                     }
 
                     override fun onTorchModeUnavailable(cameraId: String) {
                         isTorchCurrentlyOn = false
+                        invalidateCache()
+                        onTorchStateChanged?.invoke(false)
                     }
                 }, null)
             } catch (_: Throwable) {}
@@ -146,13 +210,23 @@ object AtAGlanceDataCollector {
     fun collect(context: Context, config: LockscreenConfig, nowMillis: Long = System.currentTimeMillis()): AtAGlanceSnapshot {
         ensureTorchListener(context)
 
+        val cacheKey = "${config.dateFormat}|${config.atGlanceWeather}|${config.atGlanceAlarm}|" +
+            "${config.atGlanceBattery}|${config.atGlanceMedia}|${config.atGlanceStatus}|" +
+            "${lastWeatherReadMs}|${lastSmartspaceMs}|${lastMediaFallbackMs}|${isTorchCurrentlyOn}|${nowMillis / 30_000L}"
+        val existing = cachedSnapshot
+        if (existing != null && cachedSnapshotKey == cacheKey && (nowMillis - cachedSnapshotMs) in 0L..1500L) {
+            return existing
+        }
+
         val dateText = ClockTypefaceResolver.formatDate(nowMillis, config.dateFormat)
         val weather = if (config.atGlanceWeather) readLocalWeather(context, nowMillis) else null
         val alarmText = if (config.atGlanceAlarm) readNextAlarm(context, nowMillis) else null
         val (pct, charging, etaMins) = if (config.atGlanceBattery) readBattery(context) else Triple(100, false, -1)
-        val (mediaTitle, mediaArtist) = if (config.atGlanceMedia) readActiveMedia(context) else Pair(null, null)
+        val (mediaTitle, mediaArtist) = if (config.atGlanceMedia) readActiveMedia(context, nowMillis) else Pair(null, null)
         val dnd = if (config.atGlanceStatus) readDndState(context) else false
         val torch = if (config.atGlanceStatus) isTorchCurrentlyOn else false
+        val powerSave = if (config.atGlanceBattery || config.atGlanceStatus) readPowerSaveState(context) else false
+        val smartspace = if (config.atGlanceStatus && (nowMillis - lastSmartspaceMs) in 0L..600_000L) cachedSmartspaceText else null
 
         return AtAGlanceSnapshot(
             dateText = dateText,
@@ -164,8 +238,23 @@ object AtAGlanceDataCollector {
             mediaTitle = mediaTitle,
             mediaArtist = mediaArtist,
             isDndActive = dnd,
-            isFlashlightOn = torch
-        )
+            isFlashlightOn = torch,
+            isPowerSave = powerSave,
+            smartspaceText = smartspace
+        ).also {
+            cachedSnapshot = it
+            cachedSnapshotKey = cacheKey
+            cachedSnapshotMs = nowMillis
+        }
+    }
+
+    private fun readPowerSaveState(context: Context): Boolean {
+        return try {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+            pm.isPowerSaveMode
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun readLocalWeather(context: Context, nowMillis: Long): AtAGlanceWeatherData? {
@@ -292,9 +381,12 @@ object AtAGlanceDataCollector {
             val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return null
             val info = am.nextAlarmClock ?: return null
             val trigger = info.triggerTime
-            if (trigger <= nowMillis || (trigger - nowMillis) > 24L * 60L * 60L * 1000L) return null
+            val diffMs = trigger - nowMillis
+            if (diffMs <= 0L || diffMs > 24L * 60L * 60L * 1000L) return null
             val is24 = DateFormat.is24HourFormat(context)
-            SimpleDateFormat(if (is24) "HH:mm" else "h:mm a", Locale.getDefault()).format(Date(trigger))
+            val timeStr = SimpleDateFormat(if (is24) "HH:mm" else "h:mm a", Locale.getDefault()).format(Date(trigger))
+            val minsLeft = (diffMs / 60_000L).toInt()
+            if (minsLeft in 1..45) "$timeStr (${minsLeft}m)" else timeStr
         } catch (_: Throwable) {
             null
         }
@@ -321,10 +413,10 @@ object AtAGlanceDataCollector {
         }
     }
 
-    private fun readActiveMedia(context: Context): Pair<String?, String?> {
-        return try {
-            val msm = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return null to null
-            val controllers = msm.getActiveSessions(null)
+    private fun readActiveMedia(context: Context, nowMillis: Long): Pair<String?, String?> {
+        try {
+            val msm = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
+            val controllers = msm?.getActiveSessions(null).orEmpty()
             for (ctrl in controllers) {
                 if (ctrl.playbackState?.state == PlaybackState.STATE_PLAYING) {
                     val meta = ctrl.metadata
@@ -334,10 +426,16 @@ object AtAGlanceDataCollector {
                     if (!title.isNullOrBlank()) return title to artist
                 }
             }
-            null to null
-        } catch (_: Throwable) {
-            null to null
+        } catch (_: Throwable) {}
+
+        val fbTitle = cachedMediaFallbackTitle
+        if (!fbTitle.isNullOrBlank() && (nowMillis - lastMediaFallbackMs) in 0L..600_000L) {
+            val musicActive = try {
+                (context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.isMusicActive != false
+            } catch (_: Throwable) { true }
+            if (musicActive) return fbTitle to cachedMediaFallbackArtist
         }
+        return null to null
     }
 
     private fun readDndState(context: Context): Boolean {
@@ -509,8 +607,17 @@ object AtAGlanceRenderer {
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         setStyle(Paint.Style.STROKE)
     }
+    private val iconStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        setStyle(Paint.Style.STROKE)
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val iconFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        setStyle(Paint.Style.FILL)
+    }
+    private val iconPath = Path()
 
-    private fun formatTemp(tempC: Float, fahrenheit: Boolean): String {
+    fun formatTemp(tempC: Float, fahrenheit: Boolean): String {
         return if (fahrenheit) {
             "${((tempC * 9f / 5f) + 32f).roundToInt()}°F"
         } else {
@@ -518,8 +625,19 @@ object AtAGlanceRenderer {
         }
     }
 
-    private fun extractContextSignal(snapshot: AtAGlanceSnapshot): Pair<String?, GlanceIconKind> {
+    private fun formatChargeEta(mins: Int): String {
+        val h = mins / 60
+        val m = mins % 60
         return when {
+            h <= 0 -> "${mins}m left"
+            m == 0 -> "${h}h left"
+            else -> "${h}h ${m}m left"
+        }
+    }
+
+    fun extractContextSignal(snapshot: AtAGlanceSnapshot): Pair<String?, GlanceIconKind> {
+        return when {
+            !snapshot.smartspaceText.isNullOrBlank() -> snapshot.smartspaceText to GlanceIconKind.SMARTSPACE
             !snapshot.mediaTitle.isNullOrBlank() -> {
                 val txt = if (!snapshot.mediaArtist.isNullOrBlank()) {
                     "${snapshot.mediaTitle} • ${snapshot.mediaArtist}"
@@ -534,13 +652,14 @@ object AtAGlanceRenderer {
                 val txt = if (snapshot.batteryPercent >= 100) {
                     "Charged 100%"
                 } else if (snapshot.chargingEtaMinutes > 0) {
-                    "Charging ${snapshot.batteryPercent}% • ${snapshot.chargingEtaMinutes}m left"
+                    "Charging ${snapshot.batteryPercent}% • ${formatChargeEta(snapshot.chargingEtaMinutes)}"
                 } else {
                     "Charging ${snapshot.batteryPercent}%"
                 }
                 txt to GlanceIconKind.BOLT
             }
             snapshot.batteryPercent <= 18 -> "Low Battery ${snapshot.batteryPercent}%" to GlanceIconKind.BOLT
+            snapshot.isPowerSave -> "Battery Saver" to GlanceIconKind.POWER_SAVE
             snapshot.isDndActive -> "Do Not Disturb" to GlanceIconKind.DND
             else -> null to GlanceIconKind.NONE
         }
@@ -944,7 +1063,7 @@ object AtAGlanceRenderer {
         return m
     }
 
-    private fun drawGlanceIcon(
+    fun drawGlanceIcon(
         canvas: Canvas,
         kind: GlanceIconKind,
         left: Float,
@@ -953,88 +1072,90 @@ object AtAGlanceRenderer {
         tint: Int,
         density: Float
     ) {
+        if (kind == GlanceIconKind.NONE) return
         val u = size / 24f
-        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val stroke = iconStrokePaint.apply {
             color = tint
-            setStyle(Paint.Style.STROKE)
-            strokeWidth = (1.7f * density).coerceAtMost(size * 0.14f)
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
+            strokeWidth = (1.65f * density).coerceAtMost(size * 0.14f)
         }
-        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val fill = iconFillPaint.apply {
             color = tint
-            setStyle(Paint.Style.FILL)
         }
 
         canvas.save()
         canvas.translate(left, top)
         when (kind) {
             GlanceIconKind.SUN -> {
-                canvas.drawCircle(12f * u, 12f * u, 4.8f * u, stroke)
+                canvas.drawCircle(12f * u, 12f * u, 4.6f * u, stroke)
                 for (i in 0 until 8) {
                     val a = (i * 45.0) * PI / 180.0
                     canvas.drawLine(
-                        (12f + 7.4f * cos(a)).toFloat() * u, (12f + 7.4f * sin(a)).toFloat() * u,
-                        (12f + 9.8f * cos(a)).toFloat() * u, (12f + 9.8f * sin(a)).toFloat() * u,
+                        (12f + 7.2f * cos(a)).toFloat() * u, (12f + 7.2f * sin(a)).toFloat() * u,
+                        (12f + 9.6f * cos(a)).toFloat() * u, (12f + 9.6f * sin(a)).toFloat() * u,
                         stroke
                     )
                 }
             }
             GlanceIconKind.MOON, GlanceIconKind.DND -> {
-                val moon = Path().apply {
-                    addArc(4.5f * u, 4.5f * u, 19.5f * u, 19.5f * u, -60f, 220f)
-                    cubicTo(11f * u, 16f * u, 10f * u, 9f * u, 15.8f * u, 5.5f * u)
-                }
-                canvas.drawPath(moon, stroke)
+                iconPath.rewind()
+                iconPath.addArc(4.5f * u, 4.5f * u, 19.5f * u, 19.5f * u, -60f, 220f)
+                iconPath.cubicTo(11f * u, 16f * u, 10f * u, 9f * u, 15.8f * u, 5.5f * u)
+                canvas.drawPath(iconPath, stroke)
             }
             GlanceIconKind.CLOUD -> {
-                val cloud = Path().apply {
-                    moveTo(6.5f * u, 18f * u)
-                    lineTo(17.5f * u, 18f * u)
-                    cubicTo(20.5f * u, 18f * u, 21f * u, 12.5f * u, 17.5f * u, 12f * u)
-                    cubicTo(17f * u, 7.5f * u, 10.5f * u, 7f * u, 9.5f * u, 11f * u)
-                    cubicTo(6f * u, 10.5f * u, 4f * u, 14.5f * u, 6.5f * u, 18f * u)
-                    close()
-                }
-                canvas.drawPath(cloud, stroke)
+                iconPath.rewind()
+                iconPath.moveTo(6.5f * u, 18f * u)
+                iconPath.lineTo(17.5f * u, 18f * u)
+                iconPath.cubicTo(20.5f * u, 18f * u, 21f * u, 12.5f * u, 17.5f * u, 12f * u)
+                iconPath.cubicTo(17f * u, 7.5f * u, 10.5f * u, 7f * u, 9.5f * u, 11f * u)
+                iconPath.cubicTo(6f * u, 10.5f * u, 4f * u, 14.5f * u, 6.5f * u, 18f * u)
+                iconPath.close()
+                canvas.drawPath(iconPath, stroke)
             }
             GlanceIconKind.PARTLY_CLOUDY -> {
-                canvas.drawCircle(9f * u, 9f * u, 3.3f * u, stroke)
-                val cloud = Path().apply {
-                    moveTo(8f * u, 19f * u)
-                    lineTo(18f * u, 19f * u)
-                    cubicTo(20.8f * u, 19f * u, 21f * u, 14f * u, 18f * u, 13.5f * u)
-                    cubicTo(17.5f * u, 10f * u, 12f * u, 9.5f * u, 11f * u, 13f * u)
-                    cubicTo(8f * u, 12.5f * u, 6f * u, 16f * u, 8f * u, 19f * u)
-                    close()
+                iconPath.rewind()
+                iconPath.addArc(5.2f * u, 5.2f * u, 12.2f * u, 12.2f * u, 120f, 220f)
+                canvas.drawPath(iconPath, stroke)
+                for (i in 0 until 4) {
+                    val a = (150.0 + i * 50.0) * PI / 180.0
+                    canvas.drawLine(
+                        (8.7f + 4.8f * cos(a)).toFloat() * u, (8.7f + 4.8f * sin(a)).toFloat() * u,
+                        (8.7f + 6.3f * cos(a)).toFloat() * u, (8.7f + 6.3f * sin(a)).toFloat() * u,
+                        stroke
+                    )
                 }
-                canvas.drawPath(cloud, stroke)
+                iconPath.rewind()
+                iconPath.moveTo(8f * u, 19f * u)
+                iconPath.lineTo(18f * u, 19f * u)
+                iconPath.cubicTo(20.8f * u, 19f * u, 21f * u, 14f * u, 18f * u, 13.5f * u)
+                iconPath.cubicTo(17.5f * u, 10f * u, 12f * u, 9.5f * u, 11f * u, 13f * u)
+                iconPath.cubicTo(8f * u, 12.5f * u, 6f * u, 16f * u, 8f * u, 19f * u)
+                iconPath.close()
+                canvas.drawPath(iconPath, stroke)
             }
             GlanceIconKind.RAIN -> {
-                val cloud = Path().apply {
-                    moveTo(6.5f * u, 14.5f * u)
-                    lineTo(17.5f * u, 14.5f * u)
-                    cubicTo(20.5f * u, 14.5f * u, 21f * u, 9.5f * u, 17.5f * u, 9f * u)
-                    cubicTo(17f * u, 5f * u, 10.5f * u, 4.5f * u, 9.5f * u, 8.2f * u)
-                    cubicTo(6f * u, 7.8f * u, 4f * u, 11.5f * u, 6.5f * u, 14.5f * u)
-                    close()
-                }
-                canvas.drawPath(cloud, stroke)
+                iconPath.rewind()
+                iconPath.moveTo(6.5f * u, 14.5f * u)
+                iconPath.lineTo(17.5f * u, 14.5f * u)
+                iconPath.cubicTo(20.5f * u, 14.5f * u, 21f * u, 9.5f * u, 17.5f * u, 9f * u)
+                iconPath.cubicTo(17f * u, 5f * u, 10.5f * u, 4.5f * u, 9.5f * u, 8.2f * u)
+                iconPath.cubicTo(6f * u, 7.8f * u, 4f * u, 11.5f * u, 6.5f * u, 14.5f * u)
+                iconPath.close()
+                canvas.drawPath(iconPath, stroke)
                 canvas.drawLine(8.5f * u, 17.5f * u, 7.2f * u, 20.5f * u, stroke)
                 canvas.drawLine(13f * u, 17.5f * u, 11.7f * u, 20.5f * u, stroke)
                 canvas.drawLine(17.5f * u, 17.5f * u, 16.2f * u, 20.5f * u, stroke)
             }
-            GlanceIconKind.STORM -> {
-                val bolt = Path().apply {
-                    moveTo(13.5f * u, 3.5f * u)
-                    lineTo(7f * u, 13f * u)
-                    lineTo(12f * u, 13f * u)
-                    lineTo(10.5f * u, 20.5f * u)
-                    lineTo(17f * u, 11f * u)
-                    lineTo(12f * u, 11f * u)
-                    close()
-                }
-                canvas.drawPath(bolt, fill)
+            GlanceIconKind.STORM, GlanceIconKind.BOLT -> {
+                iconPath.rewind()
+                iconPath.moveTo(13.5f * u, 3.5f * u)
+                iconPath.lineTo(7f * u, 13f * u)
+                iconPath.lineTo(12f * u, 13f * u)
+                iconPath.lineTo(10.5f * u, 20.5f * u)
+                iconPath.lineTo(17f * u, 11f * u)
+                iconPath.lineTo(12f * u, 11f * u)
+                iconPath.close()
+                canvas.drawPath(iconPath, fill)
             }
             GlanceIconKind.SNOW -> {
                 for (i in 0 until 3) {
@@ -1058,31 +1179,39 @@ object AtAGlanceRenderer {
                 canvas.drawLine(5f * u, 6f * u, 7.5f * u, 4f * u, stroke)
                 canvas.drawLine(19f * u, 6f * u, 16.5f * u, 4f * u, stroke)
             }
-            GlanceIconKind.BOLT -> {
-                val bolt = Path().apply {
-                    moveTo(13.5f * u, 3.5f * u)
-                    lineTo(7f * u, 13f * u)
-                    lineTo(12f * u, 13f * u)
-                    lineTo(10.5f * u, 20.5f * u)
-                    lineTo(17f * u, 11f * u)
-                    lineTo(12f * u, 11f * u)
-                    close()
-                }
-                canvas.drawPath(bolt, fill)
-            }
             GlanceIconKind.MUSIC -> {
-                canvas.drawCircle(8.5f * u, 17f * u, 2.8f * u, stroke)
-                canvas.drawLine(11.3f * u, 17f * u, 11.3f * u, 6f * u, stroke)
-                canvas.drawLine(11.3f * u, 6f * u, 18f * u, 4.5f * u, stroke)
-                canvas.drawLine(18f * u, 4.5f * u, 18f * u, 10f * u, stroke)
+                canvas.drawCircle(7.2f * u, 17.2f * u, 2.3f * u, fill)
+                canvas.drawCircle(16.2f * u, 15.6f * u, 2.3f * u, fill)
+                canvas.drawLine(9.0f * u, 17.0f * u, 9.0f * u, 6.5f * u, stroke)
+                canvas.drawLine(18.0f * u, 15.4f * u, 18.0f * u, 5.0f * u, stroke)
+                canvas.drawLine(9.0f * u, 6.5f * u, 18.0f * u, 5.0f * u, stroke)
             }
             GlanceIconKind.TORCH -> {
-                val torch = Path().apply {
-                    moveTo(8f * u, 5f * u); lineTo(16f * u, 5f * u)
-                    lineTo(14.5f * u, 10f * u); lineTo(14.5f * u, 19.5f * u)
-                    lineTo(9.5f * u, 19.5f * u); lineTo(9.5f * u, 10f * u); close()
-                }
-                canvas.drawPath(torch, stroke)
+                canvas.drawLine(12f * u, 3.2f * u, 12f * u, 5.2f * u, stroke)
+                canvas.drawLine(7.5f * u, 4.2f * u, 8.8f * u, 5.8f * u, stroke)
+                canvas.drawLine(16.5f * u, 4.2f * u, 15.2f * u, 5.8f * u, stroke)
+                iconPath.rewind()
+                iconPath.moveTo(8f * u, 8.2f * u); iconPath.lineTo(16f * u, 8.2f * u)
+                iconPath.lineTo(14.3f * u, 12.2f * u); iconPath.lineTo(14.3f * u, 20.2f * u)
+                iconPath.lineTo(9.7f * u, 20.2f * u); iconPath.lineTo(9.7f * u, 12.2f * u); iconPath.close()
+                canvas.drawPath(iconPath, stroke)
+                canvas.drawCircle(12f * u, 15.2f * u, 1.0f * u, fill)
+            }
+            GlanceIconKind.POWER_SAVE -> {
+                canvas.drawRoundRect(7f * u, 5.5f * u, 17f * u, 19.5f * u, 2.2f * u, 2.2f * u, stroke)
+                canvas.drawLine(10.2f * u, 3.8f * u, 13.8f * u, 3.8f * u, stroke)
+                canvas.drawLine(12f * u, 10f * u, 12f * u, 15f * u, stroke)
+                canvas.drawLine(9.5f * u, 12.5f * u, 14.5f * u, 12.5f * u, stroke)
+            }
+            GlanceIconKind.SMARTSPACE -> {
+                iconPath.rewind()
+                iconPath.moveTo(12f * u, 3.8f * u)
+                iconPath.quadTo(12.8f * u, 11.2f * u, 20.2f * u, 12f * u)
+                iconPath.quadTo(12.8f * u, 12.8f * u, 12f * u, 20.2f * u)
+                iconPath.quadTo(11.2f * u, 12.8f * u, 3.8f * u, 12f * u)
+                iconPath.quadTo(11.2f * u, 11.2f * u, 12f * u, 3.8f * u)
+                iconPath.close()
+                canvas.drawPath(iconPath, fill)
             }
             GlanceIconKind.NONE -> {}
         }
