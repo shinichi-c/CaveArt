@@ -454,9 +454,16 @@ class EditorialSplitClockStyle : BaseClockStyle() {
         if (!s.weatherRect.isEmpty) s.bounds.union(s.weatherRect)
         if (!s.secPillRect.isEmpty) s.bounds.union(s.secPillRect)
 
+        val glanceHitRect = RectF().apply {
+            if (!s.pillRect.isEmpty) set(s.pillRect)
+            if (!s.weatherRect.isEmpty) union(s.weatherRect)
+            if (!s.secPillRect.isEmpty) union(s.secPillRect)
+        }.takeIf { !it.isEmpty }
+
         return ClockRenderResult(
             boundsOnScreen = RectF(s.bounds),
-            occlusionPath = Path(s.path)
+            occlusionPath = Path(s.path),
+            interactiveGlanceBounds = glanceHitRect
         )
     }
 }

@@ -217,5 +217,6 @@ data class ClockFrameContext(
 
 data class ClockRenderResult(
     val boundsOnScreen: RectF,
-    val occlusionPath: Path? = null
+    val occlusionPath: Path? = null,
+    val interactiveGlanceBounds: RectF? = null
 )

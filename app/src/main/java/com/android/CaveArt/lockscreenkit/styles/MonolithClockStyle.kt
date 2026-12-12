@@ -355,6 +355,9 @@ class MonolithClockStyle : BaseClockStyle() {
         s.fillPaint.clearShadowLayer()
         canvas.drawPath(s.hourPath, s.fillPaint)
 
+        s.badgeBounds.setEmpty()
+        s.secBadgeBounds.setEmpty()
+        s.weatherRect.setEmpty()
         val splitDepth = config.getBool(id, "split_depth", true) && frame.notificationProgress < 0.2f
         if (!splitDepth) {
             drawMinutesAndDate(canvas, frame, config, plan, mText, s)
@@ -365,9 +368,11 @@ class MonolithClockStyle : BaseClockStyle() {
             }
         }
 
+        val glanceHitRect = if (!splitDepth && !s.badgeBounds.isEmpty) RectF(s.badgeBounds) else null
         return ClockRenderResult(
             boundsOnScreen = RectF(s.hourBounds),
-            occlusionPath = Path(s.hourPath)
+            occlusionPath = Path(s.hourPath),
+            interactiveGlanceBounds = glanceHitRect
         )
     }
 
@@ -398,13 +403,21 @@ class MonolithClockStyle : BaseClockStyle() {
         s.glyphPaint.textSize = plan.digitSizePx
         s.glyphPaint.textScaleX = plan.textScaleX
 
+        s.badgeBounds.setEmpty()
+        s.secBadgeBounds.setEmpty()
+        s.weatherRect.setEmpty()
         drawMinutesAndDate(canvas, frame, config, plan, mText, s)
 
         val overlayBounds = RectF(s.minBounds)
         if (!s.badgeBounds.isEmpty) {
             overlayBounds.union(s.badgeBounds)
         }
-        return ClockRenderResult(boundsOnScreen = overlayBounds, occlusionPath = null)
+        val glanceHitRect = if (!s.badgeBounds.isEmpty) RectF(s.badgeBounds) else null
+        return ClockRenderResult(
+            boundsOnScreen = overlayBounds,
+            occlusionPath = null,
+            interactiveGlanceBounds = glanceHitRect
+        )
     }
 
     private fun drawMinutesAndDate(

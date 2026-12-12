@@ -44,8 +44,9 @@ object ClockEngine {
             canvas.restore()
             val mappedBounds = RectF(res.boundsOnScreen)
             gravityMatrix.mapRect(mappedBounds)
+            val mappedGlance = res.interactiveGlanceBounds?.let { RectF(it).also { r -> gravityMatrix.mapRect(r) } }
             res.occlusionPath?.transform(gravityMatrix)
-            res.copy(boundsOnScreen = mappedBounds)
+            res.copy(boundsOnScreen = mappedBounds, interactiveGlanceBounds = mappedGlance)
         } else {
             style.render(canvas, frame, config)
         }
@@ -142,7 +143,10 @@ object ClockEngine {
         if (overlayResult != null) {
             val combinedBounds = RectF(baseResult.boundsOnScreen)
             combinedBounds.union(overlayResult.boundsOnScreen)
-            return baseResult.copy(boundsOnScreen = combinedBounds)
+            return baseResult.copy(
+                boundsOnScreen = combinedBounds,
+                interactiveGlanceBounds = overlayResult.interactiveGlanceBounds ?: baseResult.interactiveGlanceBounds
+            )
         }
         return baseResult
     }
@@ -161,8 +165,9 @@ object ClockEngine {
         canvas.restore()
         val mappedBounds = RectF(res.boundsOnScreen)
         gravityMatrix.mapRect(mappedBounds)
+        val mappedGlance = res.interactiveGlanceBounds?.let { RectF(it).also { r -> gravityMatrix.mapRect(r) } }
         res.occlusionPath?.transform(gravityMatrix)
-        return res.copy(boundsOnScreen = mappedBounds)
+        return res.copy(boundsOnScreen = mappedBounds, interactiveGlanceBounds = mappedGlance)
     }
 
     private fun computeGravityMatrix(

@@ -90,6 +90,8 @@ object AtAGlanceDataCollector {
     @Volatile
     private var isTorchCurrentlyOn = false
 
+    private val torchActiveCameraIds = java.util.Collections.synchronizedSet(HashSet<String>())
+
     @Volatile
     var onTorchStateChanged: ((Boolean) -> Unit)? = null
 
@@ -101,6 +103,9 @@ object AtAGlanceDataCollector {
 
     @Volatile
     private var cachedSmartspaceText: String? = null
+
+    @Volatile
+    private var cachedSmartspaceIntent: android.app.PendingIntent? = null
 
     @Volatile
     private var lastSmartspaceMs = 0L
@@ -133,15 +138,21 @@ object AtAGlanceDataCollector {
         invalidateCache()
     }
 
-    fun updateCachedSmartspace(text: String?) {
-        val cleaned = text?.trim()?.takeIf { it.isNotEmpty() }
-        if (cleaned != cachedSmartspaceText) {
+    fun updateCachedSmartspace(text: String?, intent: android.app.PendingIntent? = null): Boolean {
+        val raw = text?.trim()?.takeIf { it.isNotEmpty() }
+        val lower = raw?.lowercase(Locale.ENGLISH)
+        val cleaned = if (lower != null && (lower.contains("torch") || lower.contains("flashlight"))) null else raw
+        val nextIntent = if (cleaned != null) intent else null
+        val changed = cleaned != cachedSmartspaceText || nextIntent != cachedSmartspaceIntent
+        if (changed) {
             cachedSmartspaceText = cleaned
-            lastSmartspaceMs = System.currentTimeMillis()
+            cachedSmartspaceIntent = nextIntent
+            lastSmartspaceMs = if (cleaned != null) System.currentTimeMillis() else 0L
             invalidateCache()
         } else if (cleaned != null) {
             lastSmartspaceMs = System.currentTimeMillis()
         }
+        return changed
     }
 
     fun updateMediaFallback(title: String?, artist: String?) {
@@ -187,23 +198,143 @@ object AtAGlanceDataCollector {
         if (torchCallbackRegistered) return
         synchronized(this) {
             if (torchCallbackRegistered) return
-            torchCallbackRegistered = true
             try {
                 val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return
-                cm.registerTorchCallback(object : CameraManager.TorchCallback() {
-                    override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
-                        isTorchCurrentlyOn = enabled
-                        invalidateCache()
-                        onTorchStateChanged?.invoke(enabled)
-                    }
+                cm.registerTorchCallback(
+                    object : CameraManager.TorchCallback() {
+                        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+                            if (enabled) torchActiveCameraIds.add(cameraId) else torchActiveCameraIds.remove(cameraId)
+                            val nowOn = torchActiveCameraIds.isNotEmpty()
+                            val changed = nowOn != isTorchCurrentlyOn
+                            isTorchCurrentlyOn = nowOn
+                            invalidateCache()
+                            if (changed) onTorchStateChanged?.invoke(nowOn)
+                        }
 
-                    override fun onTorchModeUnavailable(cameraId: String) {
-                        isTorchCurrentlyOn = false
-                        invalidateCache()
-                        onTorchStateChanged?.invoke(false)
-                    }
-                }, null)
+                        override fun onTorchModeUnavailable(cameraId: String) {
+                            torchActiveCameraIds.remove(cameraId)
+                            val nowOn = torchActiveCameraIds.isNotEmpty()
+                            val changed = nowOn != isTorchCurrentlyOn
+                            isTorchCurrentlyOn = nowOn
+                            invalidateCache()
+                            if (changed) onTorchStateChanged?.invoke(nowOn)
+                        }
+                    },
+                    android.os.Handler(android.os.Looper.getMainLooper())
+                )
+                torchCallbackRegistered = true
             } catch (_: Throwable) {}
+        }
+    }
+
+    fun turnOffTorch(context: Context): Boolean {
+        return try {
+            val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return false
+            val targets = torchActiveCameraIds.toList().ifEmpty {
+                cm.cameraIdList.filter { id ->
+                    try {
+                        cm.getCameraCharacteristics(id)
+                            .get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                    } catch (_: Throwable) { false }
+                }
+            }
+            if (targets.isEmpty()) return false
+            var turnedOff = false
+            for (id in targets) {
+                try {
+                    cm.setTorchMode(id, false)
+                    torchActiveCameraIds.remove(id)
+                    turnedOff = true
+                } catch (_: Throwable) {}
+            }
+            if (turnedOff) {
+                isTorchCurrentlyOn = torchActiveCameraIds.isNotEmpty()
+                invalidateCache()
+                onTorchStateChanged?.invoke(isTorchCurrentlyOn)
+            }
+            turnedOff
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun hasInteractiveAction(context: Context, config: LockscreenConfig): Boolean {
+        if (!config.atGlanceEnabled) return false
+        val snap = collect(context, config)
+        val (_, icon) = AtAGlanceRenderer.extractContextSignal(snap)
+        return when (icon) {
+            GlanceIconKind.TORCH,
+            GlanceIconKind.DND,
+            GlanceIconKind.MUSIC,
+            GlanceIconKind.ALARM,
+            GlanceIconKind.POWER_SAVE -> true
+            GlanceIconKind.SMARTSPACE -> cachedSmartspaceIntent != null
+            else -> false
+        }
+    }
+
+    fun performInteractiveAction(
+        context: Context,
+        config: LockscreenConfig,
+        launchIntent: (android.app.PendingIntent?) -> Unit
+    ): Boolean {
+        if (!config.atGlanceEnabled) return false
+        val snap = collect(context, config)
+        val (_, icon) = AtAGlanceRenderer.extractContextSignal(snap)
+        return when (icon) {
+            GlanceIconKind.TORCH -> turnOffTorch(context)
+            GlanceIconKind.DND -> {
+                try {
+                    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+                    nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL)
+                    invalidateCache()
+                    true
+                } catch (_: Throwable) { false }
+            }
+            GlanceIconKind.MUSIC -> {
+                try {
+                    val msm = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
+                    val playing = msm?.getActiveSessions(null)?.firstOrNull {
+                        it.playbackState?.state == PlaybackState.STATE_PLAYING
+                    }
+                    if (playing != null) {
+                        val sa = playing.sessionActivity
+                        if (sa != null) launchIntent(sa) else playing.transportControls.pause()
+                        true
+                    } else {
+                        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+                        am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
+                        am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
+                        true
+                    }
+                } catch (_: Throwable) { false }
+            }
+            GlanceIconKind.ALARM -> {
+                try {
+                    val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return false
+                    val pi = am.nextAlarmClock?.showIntent ?: return false
+                    launchIntent(pi)
+                    true
+                } catch (_: Throwable) { false }
+            }
+            GlanceIconKind.SMARTSPACE -> {
+                val pi = cachedSmartspaceIntent ?: return false
+                launchIntent(pi)
+                true
+            }
+            GlanceIconKind.POWER_SAVE -> {
+                try {
+                    val i = Intent(android.provider.Settings.ACTION_BATTERY_SAVER_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    val pi = android.app.PendingIntent.getActivity(
+                        context, 9041, i,
+                        android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+                    )
+                    launchIntent(pi)
+                    true
+                } catch (_: Throwable) { false }
+            }
+            else -> false
         }
     }
 
@@ -636,8 +767,13 @@ object AtAGlanceRenderer {
     }
 
     fun extractContextSignal(snapshot: AtAGlanceSnapshot): Pair<String?, GlanceIconKind> {
+        val safeSmartspace = snapshot.smartspaceText?.takeIf {
+            val l = it.lowercase(Locale.ENGLISH)
+            !l.contains("torch") && !l.contains("flashlight")
+        }
         return when {
-            !snapshot.smartspaceText.isNullOrBlank() -> snapshot.smartspaceText to GlanceIconKind.SMARTSPACE
+            snapshot.isFlashlightOn -> "Torch on • Tap to turn off" to GlanceIconKind.TORCH
+            !safeSmartspace.isNullOrBlank() -> safeSmartspace to GlanceIconKind.SMARTSPACE
             !snapshot.mediaTitle.isNullOrBlank() -> {
                 val txt = if (!snapshot.mediaArtist.isNullOrBlank()) {
                     "${snapshot.mediaTitle} • ${snapshot.mediaArtist}"
@@ -646,7 +782,6 @@ object AtAGlanceRenderer {
                 }
                 txt to GlanceIconKind.MUSIC
             }
-            snapshot.isFlashlightOn -> "Flashlight On" to GlanceIconKind.TORCH
             snapshot.nextAlarmText != null -> "Alarm ${snapshot.nextAlarmText}" to GlanceIconKind.ALARM
             snapshot.isCharging -> {
                 val txt = if (snapshot.batteryPercent >= 100) {

@@ -404,6 +404,7 @@ class CaveArtXposedModule : XposedModule() {
                     v.updateVisibilityState()
                     v.invalidate()
                 }
+                activeDate?.updateTimeDirectly()
                 val clock = activeClock
                 if (clock != null) {
                     val style = NotificationStyle.fromId(clock.clockConfig.notificationStyle)
@@ -500,9 +501,10 @@ class CaveArtXposedModule : XposedModule() {
         }
 
         fun extractWeatherFromSmartspaceTargets(ctx: Context, targets: List<*>?) {
-            if (targets.isNullOrEmpty()) return
+            if (targets == null) return
             try {
                 var foundEventText: String? = null
+                var foundEventIntent: android.app.PendingIntent? = null
                 for (item in targets) {
                     if (item == null) continue
                     val featureType = item.javaClass.getMethod("getFeatureType").invoke(item) as? Int ?: -1
@@ -548,16 +550,34 @@ class CaveArtXposedModule : XposedModule() {
                     } else if (featureType != 0 && foundEventText == null) {
                         val cleanTitle = title?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
                         val cleanSub = subtitle?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
-                        if (cleanTitle != null) {
+                        val combinedLower = "${cleanTitle.orEmpty()} ${cleanSub.orEmpty()} ${contentDesc.orEmpty()}".lowercase()
+                        val isDuplicateOrTorch = featureType in intArrayOf(7, 15, 28, 29, 34) ||
+                            combinedLower.contains("torch") ||
+                            combinedLower.contains("flashlight") ||
+                            combinedLower.contains("do not disturb")
+                        if (!isDuplicateOrTorch && cleanTitle != null) {
                             foundEventText = if (cleanSub != null && !cleanSub.equals(cleanTitle, ignoreCase = true)) {
                                 "$cleanTitle • $cleanSub"
                             } else {
                                 cleanTitle
                             }
+                            foundEventIntent = try {
+                                (headerAction?.javaClass?.getMethod("getPendingIntent")?.invoke(headerAction) as? android.app.PendingIntent)
+                                    ?: (baseAction?.javaClass?.getMethod("getPendingIntent")?.invoke(baseAction) as? android.app.PendingIntent)
+                            } catch (_: Throwable) { null }
                         }
                     }
                 }
-                AtAGlanceDataCollector.updateCachedSmartspace(foundEventText)
+                if (AtAGlanceDataCollector.updateCachedSmartspace(foundEventText, foundEventIntent)) {
+                    (activeStage ?: activeClock ?: activeDate)?.post {
+                        activeDate?.updateTimeDirectly()
+                        computeEffectiveMargins(ctx)
+                        activeStage?.applySynchronizedFrame()
+                        activeClock?.updateInterpolatedPositions()
+                        activeClock?.invalidate()
+                        activeNotifsView?.invalidate()
+                    }
+                }
             } catch (_: Throwable) {}
         }
 
@@ -662,6 +682,39 @@ class CaveArtXposedModule : XposedModule() {
             }
 
             rect.inset(-padPx, -padPx)
+            return rect
+        }
+
+        fun getAtAGlanceActionHitRect(paddingDp: Float = 14f): RectF {
+            val clock = activeClock ?: return RectF()
+            val density = clock.resources.displayMetrics.density
+            val padPx = paddingDp * density
+            val rect = RectF()
+            if (clock.activeDatePolicy() == ClockDatePolicy.EXTERNAL_STANDARD) {
+                val date = activeDate
+                val stageDateRect = activeStage?.currentLayout?.dateBoundsEst
+                if (date != null && date.visibility == View.VISIBLE) {
+                    if (stageDateRect != null && !stageDateRect.isEmpty) {
+                        rect.set(stageDateRect)
+                    } else {
+                        val loc = IntArray(2)
+                        date.getLocationOnScreen(loc)
+                        if (date.width > 0 && date.height > 0) {
+                            rect.set(
+                                loc[0].toFloat(),
+                                loc[1].toFloat(),
+                                (loc[0] + date.width).toFloat(),
+                                (loc[1] + date.height).toFloat()
+                            )
+                        }
+                    }
+                }
+            } else if (!clock.lastGlanceBounds.isEmpty) {
+                rect.set(clock.lastGlanceBounds)
+            }
+            if (!rect.isEmpty) {
+                rect.inset(-padPx, -padPx)
+            }
             return rect
         }
 
@@ -961,6 +1014,7 @@ class CaveArtXposedModule : XposedModule() {
         var touchSlop = -1
         var pendingLongPress: Runnable? = null
         var pendingDismissExpandedOnUp = false
+        var pendingGlanceTap = false
         val clockLongPressDelayMs = 340L
 
         fun cancelPending() {
@@ -1045,6 +1099,7 @@ class CaveArtXposedModule : XposedModule() {
 
                 if (!isAwakeKeyguard) {
                     cancelPending()
+                    pendingGlanceTap = false
                     if (ev.actionMasked == MotionEvent.ACTION_DOWN) lastDownWasOnClock = false
                     return@intercept chain.proceed()
                 }
@@ -1065,6 +1120,7 @@ class CaveArtXposedModule : XposedModule() {
 
                         if (hitNotif && notifs != null) {
                             pendingDismissExpandedOnUp = false
+                            pendingGlanceTap = false
                             lastDownWasOnClock = false
                             downInsideNotifs = true
                             pokeNotifUserActivity(ctx, force = true)
@@ -1073,9 +1129,14 @@ class CaveArtXposedModule : XposedModule() {
                         } else {
                             notifs?.dismissPeekIfOpen()
                             val hitClockPreview = getClockHitRect(24f).contains(rawX, rawY)
-                            pendingDismissExpandedOnUp = !nearUdfps && !hitClockPreview && (notifs?.hasExpandedCard() == true)
+                            val hitGlance = !nearUdfps &&
+                                getAtAGlanceActionHitRect(14f).contains(rawX, rawY) &&
+                                AtAGlanceDataCollector.hasInteractiveAction(ctx, clock.clockConfig)
+                            pendingGlanceTap = hitGlance
+                            pendingDismissExpandedOnUp = !nearUdfps && !hitClockPreview && !hitGlance && (notifs?.hasExpandedCard() == true)
                             downX = ev.x
                             downY = ev.y
+                            downTime = ev.downTime
                         }
 
                         if (!cachedLockEditEnabled) {
@@ -1092,6 +1153,7 @@ class CaveArtXposedModule : XposedModule() {
                             downTime = ev.downTime
                             val r = Runnable {
                                 pendingLongPress = null
+                                pendingGlanceTap = false
                                 val currentOverlay = ensureEditorAttached(windowView, ctx)
 
                                 windowView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -1123,14 +1185,39 @@ class CaveArtXposedModule : XposedModule() {
                         if (dx * dx + dy * dy > touchSlop * touchSlop) {
                             cancelPending()
                             pendingDismissExpandedOnUp = false
+                            pendingGlanceTap = false
                         }
                     }
                     MotionEvent.ACTION_POINTER_DOWN -> {
                         cancelPending()
                         pendingDismissExpandedOnUp = false
+                        pendingGlanceTap = false
                     }
                     MotionEvent.ACTION_UP -> {
                         cancelPending()
+                        if (pendingGlanceTap) {
+                            pendingGlanceTap = false
+                            lastDownWasOnClock = false
+                            val acted = AtAGlanceDataCollector.performInteractiveAction(ctx, clock.clockConfig) { pi ->
+                                CaveArtNotifSystemBridge.launchPendingIntent(ctx, pi)
+                            }
+                            if (acted) {
+                                windowView.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                val cancelEv = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_CANCEL, downX, downY, 0)
+                                isInjectingCancel = true
+                                try {
+                                    windowView.dispatchTouchEvent(cancelEv)
+                                } finally {
+                                    isInjectingCancel = false
+                                    cancelEv.recycle()
+                                }
+                                activeDate?.updateTimeDirectly()
+                                computeEffectiveMargins(ctx)
+                                activeStage?.applySynchronizedFrame()
+                                activeClock?.invalidate()
+                                return@intercept true
+                            }
+                        }
                         if (pendingDismissExpandedOnUp) {
                             pendingDismissExpandedOnUp = false
                             notifs?.dismissExpandedIfOpen()
@@ -1140,6 +1227,7 @@ class CaveArtXposedModule : XposedModule() {
                     MotionEvent.ACTION_CANCEL -> {
                         cancelPending()
                         pendingDismissExpandedOnUp = false
+                        pendingGlanceTap = false
                         lastDownWasOnClock = false
                     }
                 }
@@ -2139,7 +2227,6 @@ class IndependentDateView(context: Context) : View(context) {
     var lastMeasuredW = 0f
     var lastMeasuredH = 0f
 
-    private var torchCallback: CameraManager.TorchCallback? = null
     private var colorsChangedListener: Any? = null
     private var cachedWallpaperThumb: Bitmap? = null
     private var cachedWallpaperColors: WallpaperColors? = null
@@ -2449,28 +2536,10 @@ class IndependentDateView(context: Context) : View(context) {
             } catch (_: Throwable) {}
         }
 
-        if (torchCallback == null) {
-            try {
-                val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
-                val cb = object : CameraManager.TorchCallback() {
-                    override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
-                        post { updateTimeDirectly() }
-                    }
-                }
-                torchCallback = cb
-                cm?.registerTorchCallback(cb, Handler(Looper.getMainLooper()))
-            } catch (_: Throwable) {}
-        }
+        AtAGlanceDataCollector.ensureTorchListener(context)
     }
 
     override fun onDetachedFromWindow() {
-        torchCallback?.let { cb ->
-            try {
-                (context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager)?.unregisterTorchCallback(cb)
-            } catch (_: Throwable) {}
-        }
-        torchCallback = null
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             (colorsChangedListener as? WallpaperManager.OnColorsChangedListener)?.let { listener ->
                 try {
@@ -2610,6 +2679,7 @@ class VectorTextClock(context: Context) : TextClock(context) {
     internal var depthMaskBitmap: Bitmap? = null
     internal var rawDepthBitmap: Bitmap? = null
     internal val lastRenderedBounds = RectF()
+    internal val lastGlanceBounds = RectF()
     internal var lastIdleTopPx = -1f
     internal var lastIdleBottomPx = -1f
 
@@ -2972,6 +3042,11 @@ class VectorTextClock(context: Context) : TextClock(context) {
 
         val renderRes = ClockEngine.renderForSystemUI(canvas, style, frame, clockConfig)
         lastRenderedBounds.set(renderRes.boundsOnScreen)
+        if (renderRes.interactiveGlanceBounds != null) {
+            lastGlanceBounds.set(renderRes.interactiveGlanceBounds)
+        } else {
+            lastGlanceBounds.setEmpty()
+        }
         if (notificationProgress <= 0.001f && !lastRenderedBounds.isEmpty) {
             val changed = abs(lastIdleBottomPx - lastRenderedBounds.bottom) > 2f ||
                 abs(lastIdleTopPx - lastRenderedBounds.top) > 2f
