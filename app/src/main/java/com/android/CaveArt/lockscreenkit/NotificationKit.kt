@@ -319,6 +319,118 @@ object NotificationKitSampleProvider {
     }
 
     private val assets by lazy { SampleAssets() }
+    private val beyonceArt: Bitmap by lazy { makeBeyoncePosterSampleArt() }
+    private val weekndArt: Bitmap by lazy { makeWeekndPosterSampleArt() }
+
+    private fun makeBeyoncePosterSampleArt(): Bitmap {
+        val sz = 360
+        val s = sz.toFloat()
+        val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(0f, 0f, s, s, intArrayOf(0xFFF3EFEA.toInt(), 0xFFD9C7F5.toInt(), 0xFF6B53C8.toInt()), null, Shader.TileMode.CLAMP)
+        }
+        c.drawRect(0f, 0f, s, s, bg)
+        val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(s * 0.5f, s * 0.45f, s * 0.48f, 0xCC7B5CF0.toInt(), 0x007B5CF0, Shader.TileMode.CLAMP)
+        }
+        c.drawCircle(s * 0.5f, s * 0.45f, s * 0.48f, glow)
+        val titleP = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF1F1B2E.toInt()
+            textSize = 44f
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create("serif", Typeface.BOLD)
+            letterSpacing = 0.08f
+        }
+        c.drawText("BEYONCÉ", s * 0.5f, s * 0.20f, titleP)
+        val numP = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF1F1B2E.toInt()
+            textSize = 46f
+            textAlign = Paint.Align.RIGHT
+            typeface = Typeface.create("serif", Typeface.ITALIC)
+        }
+        c.drawText("4", s * 0.88f, s * 0.88f, numP)
+        val silP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF3E2D8C.toInt() }
+        c.drawCircle(s * 0.5f, s * 0.44f, s * 0.14f, silP)
+        c.drawOval(RectF(s * 0.28f, s * 0.58f, s * 0.72f, s * 1.05f), silP)
+        return bmp
+    }
+
+    private fun makeWeekndPosterSampleArt(): Bitmap {
+        val sz = 360
+        val s = sz.toFloat()
+        val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(0f, 0f, s, s, intArrayOf(0xFF1C0B10.toInt(), 0xFF7B1525.toInt(), 0xFFDF3B36.toInt()), null, Shader.TileMode.CLAMP)
+        }
+        c.drawRect(0f, 0f, s, s, bg)
+        val halo = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(s * 0.52f, s * 0.42f, s * 0.46f, 0xCCFF8A4C.toInt(), 0x00FF8A4C, Shader.TileMode.CLAMP)
+        }
+        c.drawCircle(s * 0.52f, s * 0.42f, s * 0.46f, halo)
+        val titleP = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 30f
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create("sans-serif-black", Typeface.NORMAL)
+            letterSpacing = 0.10f
+        }
+        c.drawText("AFTER HOURS", s * 0.5f, s * 0.84f, titleP)
+        return bmp
+    }
+
+    fun getMediaSamples(index: Int = 0): MediaPlaybackSnapshot {
+        return if (index % 2 == 0) {
+            MediaPlaybackSnapshot(
+                isActive = true,
+                packageName = "com.spotify.music",
+                appName = "Spotify",
+                title = "Run the World (Girls)",
+                artist = "Beyoncé",
+                album = "4",
+                albumArt = beyonceArt,
+                isPlaying = true,
+                positionMs = 57_000L,
+                durationMs = 238_000L,
+                playbackSpeed = 1.0f,
+                lastUpdateElapsedRealtimeMs = android.os.SystemClock.elapsedRealtime(),
+                canSeek = true,
+                canSkipNext = true,
+                canSkipPrev = true,
+                outputDeviceName = "Rajesh's OnePlus Buds 3",
+                outputDeviceType = MediaOutputType.BLUETOOTH,
+                isFavorite = true,
+                shuffleActive = false,
+                accentColor = 0xFFB8A4FF.toInt(),
+                secondaryColor = 0xFF6B53C8.toInt()
+            )
+        } else {
+            MediaPlaybackSnapshot(
+                isActive = true,
+                packageName = "com.apple.android.music",
+                appName = "Apple Music",
+                title = "Blinding Lights",
+                artist = "The Weeknd",
+                album = "After Hours",
+                albumArt = weekndArt,
+                isPlaying = true,
+                positionMs = 118_000L,
+                durationMs = 200_000L,
+                playbackSpeed = 1.0f,
+                lastUpdateElapsedRealtimeMs = android.os.SystemClock.elapsedRealtime(),
+                canSeek = true,
+                canSkipNext = true,
+                canSkipPrev = true,
+                outputDeviceName = "Phone Speaker",
+                outputDeviceType = MediaOutputType.SPEAKER,
+                isFavorite = false,
+                shuffleActive = true,
+                accentColor = 0xFFFF7D6B.toInt(),
+                secondaryColor = 0xFFDF3B36.toInt()
+            )
+        }
+    }
 
     fun getSamples(nowMs: Long = System.currentTimeMillis()): List<LockNotifAppGroup> = listOf(
         LockNotifAppGroup(
@@ -478,6 +590,25 @@ object NotificationKitRenderer {
         return (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
     }
+
+    internal fun resolveFrostForMedia(
+        wallpaperBitmap: Bitmap?,
+        surfaceMode: NotificationSurfaceMode
+    ): Bitmap? {
+        return when (surfaceMode) {
+            NotificationSurfaceMode.FROSTED_GLASS -> getOrCreateFrostBitmap(wallpaperBitmap)
+            NotificationSurfaceMode.AMBIENT_GLOW -> getOrCreateAmbientBitmap(wallpaperBitmap)
+            else -> null
+        }
+    }
+
+    internal fun buildFrostMatrixForMedia(
+        frostBmp: Bitmap?,
+        wallpaperBitmap: Bitmap?,
+        screenW: Float,
+        screenH: Float,
+        zoom: Float
+    ): Matrix? = computeFrostMatrix(frostBmp, wallpaperBitmap, screenW, screenH, zoom)
 
     @Synchronized
     private fun getOrCreateFrostBitmap(src: Bitmap?): Bitmap? {

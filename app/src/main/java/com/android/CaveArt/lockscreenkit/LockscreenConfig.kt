@@ -145,7 +145,14 @@ data class LockscreenConfig(
     val notificationX: Float = 0f,
     val notificationY: Float = -1f,
     val notifClockX: Float = 0f,
-    val notifClockY: Float = -1f
+    val notifClockY: Float = -1f,
+    val lockscreenMediaStyle: Int = 1,
+    val lockscreenMediaShowWaveform: Boolean = true,
+    val lockscreenMediaExpandedOnStart: Boolean = false,
+    val lockscreenMediaSizePreset: Int = 1,
+    val lockscreenMediaX: Float = 0f,
+    val lockscreenMediaY: Float = -1f,
+    val lockscreenMediaScale: Float = 1.0f
 ) {
     fun getFloat(styleId: String, key: String, default: Float): Float =
         styleFloats[styleId]?.get(key) ?: default

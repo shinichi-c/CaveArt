@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import com.android.CaveArt.lockscreenkit.*
 import com.android.CaveArt.layer.DepthBlendStyle
 import com.android.CaveArt.layer.LayerType
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -66,6 +67,7 @@ fun ClockStudioPreviewCard(
     showNotificationPreview: Boolean = false,
     isEditingNotifications: Boolean = false,
     isClockSelected: Boolean = true,
+    isMediaSelected: Boolean = false,
     onDateClick: () -> Unit,
     onClockClick: () -> Unit,
     onNotificationsClick: () -> Unit = {}
@@ -85,6 +87,8 @@ fun ClockStudioPreviewCard(
     var isDraggingClock by remember { mutableStateOf(false) }
     var isDraggingDate by remember { mutableStateOf(false) }
     var isDraggingNotifs by remember { mutableStateOf(false) }
+    var isDraggingMedia by remember { mutableStateOf(false) }
+    var isResizingMedia by remember { mutableStateOf(false) }
     val latestIsEditingNotifs by rememberUpdatedState(isEditingNotifications)
 
     val activeStyle = remember(state.lockscreenConfig.styleId) {
@@ -133,6 +137,21 @@ fun ClockStudioPreviewCard(
     val glanceSnapshot = remember(state.lockscreenConfig, dateText, timeString, atGlanceRefreshTick) {
         AtAGlanceDataCollector.collect(context, state.lockscreenConfig)
     }
+    val mediaStyle = LockscreenMediaStyle.fromId(state.lockscreenConfig.lockscreenMediaStyle)
+    var sampleTrackIdx by remember { mutableIntStateOf(0) }
+    var previewMediaPlaying by remember { mutableStateOf(true) }
+    var previewMediaFav by remember { mutableStateOf(true) }
+    var previewMediaScrubMs by remember { mutableStateOf<Long?>(null) }
+    val effPreviewMediaPreset = LockscreenMediaKitRenderer.resolveSizePreset(state.lockscreenConfig)
+    val previewMediaExpanded = (effPreviewMediaPreset == MediaSizePreset.BIG)
+    val animatedMediaExpand = if (mediaStyle != LockscreenMediaStyle.DISABLED && previewMediaExpanded) 1f else 0f
+    val previewMediaSnapshot = remember(mediaStyle, sampleTrackIdx, previewMediaPlaying, previewMediaFav) {
+        if (mediaStyle == LockscreenMediaStyle.DISABLED) null
+        else NotificationKitSampleProvider.getMediaSamples(sampleTrackIdx).copy(
+            isPlaying = previewMediaPlaying,
+            isFavorite = previewMediaFav
+        )
+    }
     val latestSnapshot by rememberUpdatedState(glanceSnapshot)
     val previewMeasureContext = remember(realW, realH, densityVal, customTypeface, timeString, dateText) {
         ClockMeasureContext(
@@ -179,13 +198,15 @@ fun ClockStudioPreviewCard(
             udfpsY = state.udfpsY.floatValue,
             udfpsRadius = state.udfpsRadius.floatValue,
             collisionMap = collisionMapArray,
-            isPreviewMode = true
+            isPreviewMode = true,
+            mediaSnapshot = previewMediaSnapshot,
+            mediaExpandProgress = animatedMediaExpand
         )
     }
-    val targetNotifProgress = if (!showNotificationPreview || previewNotifGroups.isNullOrEmpty()) {
-        0f
-    } else {
+    val targetNotifProgress = if (mediaStyle != LockscreenMediaStyle.DISABLED || (showNotificationPreview && !previewNotifGroups.isNullOrEmpty())) {
         solvedPreviewLayout.targetCollapseProgress
+    } else {
+        0f
     }
     val animatedNotifProgress by animateFloatAsState(
         targetValue = targetNotifProgress,
@@ -202,14 +223,25 @@ fun ClockStudioPreviewCard(
 
 
 
-    val needsContinuous = activeStyle.needsContinuousFrames(state.lockscreenConfig, animatedNotifProgress)
+    val effectivePreviewCollapse = max(animatedNotifProgress, animatedMediaExpand)
+    var mediaWavePhase by remember { mutableFloatStateOf(0f) }
+    var mediaArtRotationDeg by remember { mutableFloatStateOf(0f) }
+    val needsContinuous = activeStyle.needsContinuousFrames(state.lockscreenConfig, effectivePreviewCollapse) ||
+        (mediaStyle != LockscreenMediaStyle.DISABLED && previewMediaPlaying)
     var animFrameMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    LaunchedEffect(needsContinuous, isMlLoading) {
+    LaunchedEffect(needsContinuous, isMlLoading, previewMediaPlaying) {
         if (needsContinuous && !isMlLoading) {
+            var lastNs = 0L
             while (true) {
-                withFrameNanos {
+                withFrameNanos { frameNs ->
                     animFrameMillis = System.currentTimeMillis()
+                    if (lastNs != 0L && previewMediaPlaying) {
+                        val dt = ((frameNs - lastNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                        mediaArtRotationDeg = (mediaArtRotationDeg + 18f * dt) % 360f
+                        mediaWavePhase = (mediaWavePhase + 3.8f * dt) % (2.0 * PI).toFloat()
+                    }
+                    lastNs = frameNs
                 }
             }
         }
@@ -218,6 +250,7 @@ fun ClockStudioPreviewCard(
     val sharedPathBounds = remember { RectF() }
     val sharedNotifBounds = remember { RectF() }
     val sharedNotifHitRef = remember { arrayOf(NotificationHitLayout()) }
+    val sharedMediaHitRef = remember { arrayOf(MediaHitLayout()) }
 
     val hardwareRenderNode = remember {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -355,6 +388,9 @@ fun ClockStudioPreviewCard(
             var rawDateY = state.lockscreenConfig.dateY
             var rawNotifX = state.lockscreenConfig.notificationX
             var rawNotifY = state.lockscreenConfig.notificationY
+            var rawMediaX = state.lockscreenConfig.lockscreenMediaX
+            var rawMediaY = state.lockscreenConfig.lockscreenMediaY
+            var rawMediaScale = state.lockscreenConfig.lockscreenMediaScale
 
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = true)
@@ -369,7 +405,18 @@ fun ClockStudioPreviewCard(
                 val tapNativeY = down.position.y / previewScale
                 val notifHitPad = 12f * densityVal
 
-                val hitNotifications = latestShowNotifPreview &&
+                val mediaHitAtDown = sharedMediaHitRef[0].targets.firstOrNull {
+                    it.bounds.contains(tapNativeX, tapNativeY)
+                }
+                val mediaCardBoundsAtDown = sharedMediaHitRef[0].cardBounds
+                val mediaHitPad = 10f * densityVal
+                val hitMediaCard = !mediaCardBoundsAtDown.isEmpty &&
+                    tapNativeX in (mediaCardBoundsAtDown.left - mediaHitPad)..(mediaCardBoundsAtDown.right + mediaHitPad) &&
+                    tapNativeY in (mediaCardBoundsAtDown.top - mediaHitPad)..(mediaCardBoundsAtDown.bottom + mediaHitPad)
+                val hitMediaControl = mediaHitAtDown != null || hitMediaCard
+
+                val hitNotifications = !hitMediaControl &&
+                    latestShowNotifPreview &&
                     !sharedNotifBounds.isEmpty &&
                     tapNativeX in (sharedNotifBounds.left - notifHitPad)..(sharedNotifBounds.right + notifHitPad) &&
                     tapNativeY in (sharedNotifBounds.top - notifHitPad)..(sharedNotifBounds.bottom + notifHitPad)
@@ -392,6 +439,7 @@ fun ClockStudioPreviewCard(
                     tapNativeX in sharedPathBounds.left..sharedPathBounds.right &&
                     tapNativeY in (sharedPathBounds.bottom - 68f * densityVal)..(sharedPathBounds.bottom + 8f * densityVal)
                 val activeDrag = when {
+                    hitMediaControl -> "MEDIA"
                     hitNotifications -> "NOTIFS"
                     hitDate -> "DATE"
                     else -> "CLOCK"
@@ -417,6 +465,15 @@ fun ClockStudioPreviewCard(
                 }
                 rawDateX = cfgAtDown.dateX
                 rawDateY = cfgAtDown.dateY
+                rawMediaX = cfgAtDown.lockscreenMediaX
+                rawMediaY = if (cfgAtDown.lockscreenMediaY >= 0f) {
+                    cfgAtDown.lockscreenMediaY
+                } else if (!mediaCardBoundsAtDown.isEmpty) {
+                    mediaCardBoundsAtDown.top / densityVal
+                } else {
+                    (realH * 0.56f) / densityVal
+                }
+                rawMediaScale = cfgAtDown.lockscreenMediaScale
                 rawNotifX = cfgAtDown.notificationX
                 rawNotifY = if (cfgAtDown.notificationY >= 0f) {
                     cfgAtDown.notificationY
@@ -441,7 +498,41 @@ fun ClockStudioPreviewCard(
                         val deltaNativeDpX = (pan.x / previewScale) / densityVal
                         val deltaNativeDpY = (pan.y / previewScale) / densityVal
 
-                        if (activeDrag == "NOTIFS") {
+                        if (activeDrag == "MEDIA") {
+                            if (mediaHitAtDown?.kind == MediaHitKind.RESIZE_HANDLE) {
+                                isResizingMedia = true
+                                val scaleDelta = ((deltaNativeDpX + deltaNativeDpY) / 180f)
+                                rawMediaScale = (rawMediaScale + scaleDelta).coerceIn(0.75f, 1.30f)
+                                state.updateConfig { it.copy(lockscreenMediaScale = rawMediaScale) }
+                            } else if (abs(zoom - 1f) > 0.005f) {
+                                rawMediaScale = (rawMediaScale * zoom).coerceIn(0.75f, 1.30f)
+                                state.updateConfig { it.copy(lockscreenMediaScale = rawMediaScale) }
+                            } else if (mediaHitAtDown?.kind == MediaHitKind.SEEKBAR) {
+                                val sb = sharedMediaHitRef[0].seekbarBounds
+                                val dur = previewMediaSnapshot?.durationMs ?: 0L
+                                if (sb.width() > 1f && dur > 0L) {
+                                    val latestX = (event.changes.firstOrNull()?.position?.x ?: down.position.x) / previewScale
+                                    val frac = ((latestX - sb.left) / sb.width()).coerceIn(0f, 1f)
+                                    previewMediaScrubMs = (dur * frac).toLong()
+                                }
+                            } else {
+                                isDraggingMedia = true
+                                rawMediaX += deltaNativeDpX
+                                rawMediaY += deltaNativeDpY
+                                val presetNow = LockscreenMediaKitRenderer.resolveSizePreset(curCfg)
+                                val (mwPx, mhPx) = LockscreenMediaKitRenderer.measureCardSizePx(presetNow, rawMediaScale, realW, densityVal)
+                                val maxShiftDp = (((realW / densityVal) - 2f * LockscreenLayoutSpec.SIDE_SAFE_MARGIN_DP - (mwPx / densityVal)) / 2f).coerceAtLeast(0f)
+                                rawMediaX = rawMediaX.coerceIn(-maxShiftDp, maxShiftDp)
+                                val maxBotDp = LockscreenSceneRenderer.computeNotificationsMaxBottomPx(
+                                    realH, densityVal, state.udfpsY.floatValue, state.udfpsRadius.floatValue
+                                ) / densityVal - 8f
+                                val maxTopDp = (maxBotDp - (mhPx / densityVal)).coerceAtLeast(minSafeYDp)
+                                rawMediaY = rawMediaY.coerceIn(minSafeYDp, maxTopDp)
+                                state.updateConfig {
+                                    it.copy(lockscreenMediaX = rawMediaX, lockscreenMediaY = rawMediaY)
+                                }
+                            }
+                        } else if (activeDrag == "NOTIFS") {
                             if (!isDraggingNotifs) {
                                 isDraggingNotifs = true
                                 if (!latestIsEditingNotifs) onNotificationsClick()
@@ -614,9 +705,41 @@ fun ClockStudioPreviewCard(
                     }
                 } while (event.changes.any { it.pressed })
 
+                previewMediaScrubMs = null
                 if (!dragged && (System.currentTimeMillis() - timeStart) < 300L) {
                     view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                    when (activeDrag) {
+                    val tapMediaHit = sharedMediaHitRef[0].targets.firstOrNull {
+                        it.bounds.contains(tapNativeX, tapNativeY)
+                    }
+                    if (activeDrag == "MEDIA") {
+                        when (tapMediaHit?.kind) {
+                            MediaHitKind.PILL_BODY,
+                            MediaHitKind.ARTWORK_CARD -> {
+                                val curPresetTap = LockscreenMediaKitRenderer.resolveSizePreset(state.lockscreenConfig)
+                                val nextPreset = when (curPresetTap) {
+                                    MediaSizePreset.PILL -> MediaSizePreset.MEDIUM
+                                    MediaSizePreset.MEDIUM -> MediaSizePreset.BIG
+                                    MediaSizePreset.BIG -> MediaSizePreset.PILL
+                                }
+                                val nextStyle = if (nextPreset == MediaSizePreset.BIG) {
+                                    LockscreenMediaStyle.HERO_POSTER.id
+                                } else {
+                                    LockscreenMediaStyle.DYNAMIC_ISLAND.id
+                                }
+                                state.updateConfig {
+                                    it.copy(
+                                        lockscreenMediaStyle = nextStyle,
+                                        lockscreenMediaSizePreset = nextPreset.id,
+                                        lockscreenMediaExpandedOnStart = (nextPreset == MediaSizePreset.BIG)
+                                    )
+                                }
+                            }
+                            MediaHitKind.PLAY_PAUSE -> previewMediaPlaying = !previewMediaPlaying
+                            MediaHitKind.NEXT, MediaHitKind.PREV -> sampleTrackIdx = (sampleTrackIdx + 1) % 2
+                            MediaHitKind.FAVORITE -> previewMediaFav = !previewMediaFav
+                            else -> {}
+                        }
+                    } else when (activeDrag) {
                         "NOTIFS" -> {
                             val wasEditing = latestIsEditingNotifs
                             onNotificationsClick()
@@ -679,21 +802,25 @@ fun ClockStudioPreviewCard(
                 isDraggingClock = false
                 isDraggingDate = false
                 isDraggingNotifs = false
+                isDraggingMedia = false
+                isResizingMedia = false
 
                 val endCfg = state.lockscreenConfig
                 val snapClockX = if (abs(endCfg.clockX) < magneticSnapThresholdDp) 0f else endCfg.clockX
                 val snapNotifClockX = if (abs(endCfg.notifClockX) < magneticSnapThresholdDp) 0f else endCfg.notifClockX
                 val snapDateX = if (!endCfg.dateAttached && abs(endCfg.dateX) < magneticSnapThresholdDp) 0f else endCfg.dateX
                 val snapNotifX = if (abs(endCfg.notificationX) < magneticSnapThresholdDp) 0f else endCfg.notificationX
+                val snapMediaX = if (abs(endCfg.lockscreenMediaX) < magneticSnapThresholdDp) 0f else endCfg.lockscreenMediaX
                 if (snapClockX != endCfg.clockX || snapNotifClockX != endCfg.notifClockX ||
-                    snapDateX != endCfg.dateX || snapNotifX != endCfg.notificationX
+                    snapDateX != endCfg.dateX || snapNotifX != endCfg.notificationX || snapMediaX != endCfg.lockscreenMediaX
                 ) {
                     state.updateConfig {
                         it.copy(
                             clockX = snapClockX,
                             notifClockX = snapNotifClockX,
                             dateX = snapDateX,
-                            notificationX = snapNotifX
+                            notificationX = snapNotifX,
+                            lockscreenMediaX = snapMediaX
                         )
                     }
                 }
@@ -784,7 +911,7 @@ fun ClockStudioPreviewCard(
                             is24Hour = android.text.format.DateFormat.is24HourFormat(context),
                             customTypeface = customTypeface,
                             atGlanceSnapshot = glanceSnapshot,
-                            notificationProgress = animatedNotifProgress,
+                            notificationProgress = effectivePreviewCollapse,
                             previewNotifications = previewNotifGroups,
                             previewExpandedGroupId = previewExpandedGroupId,
                             previewCollapsingGroupId = previewCollapsingGroupId,
@@ -793,7 +920,13 @@ fun ClockStudioPreviewCard(
                             previewClosingPeekGroupId = previewClosingPeekGroupId,
                             previewPeekProgress = animatedPeekProgress,
                             previewPeekAlpha = animatedPeekAlpha,
-                            isPreviewMode = true
+                            isPreviewMode = true,
+                            mediaSnapshot = previewMediaSnapshot,
+                            mediaExpandProgress = animatedMediaExpand,
+                            mediaWavePhase = mediaWavePhase,
+                            mediaArtRotationDeg = mediaArtRotationDeg,
+                            mediaScrubbingPositionMs = previewMediaScrubMs,
+                            showMediaResizeOverlay = previewMediaSnapshot != null && (isMediaSelected || isDraggingMedia || isResizingMedia)
                         )
 
                         drawIntoCanvas { canvas ->
@@ -831,6 +964,7 @@ fun ClockStudioPreviewCard(
 
                             sharedNotifBounds.set(drawResult.notificationBoundsOnScreen)
                             sharedNotifHitRef[0] = drawResult.notificationHitLayout
+                            sharedMediaHitRef[0] = drawResult.mediaHitLayout
 
                             if (state.layerStack.isDepthEnabled && previewMask != null) {
                                 val targetZ = if (drawResult.elevatedAboveSubject) 4 else 2
@@ -864,6 +998,22 @@ fun ClockStudioPreviewCard(
                                 style = Stroke(
                                     width = (if (isDraggingClock) 2.dp else 1.5.dp).toPx(),
                                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 12f), 0f)
+                                )
+                            )
+                        }
+
+                        val mBounds = sharedMediaHitRef[0].cardBounds
+                        if (previewMediaSnapshot != null && (isMediaSelected || isDraggingMedia || isResizingMedia) && !mBounds.isEmpty) {
+                            val mPadXPx = 6f * densityVal * scale
+                            val mPadYPx = 6f * densityVal * scale
+                            drawRoundRect(
+                                color = Color.White.copy(alpha = if (isDraggingMedia || isResizingMedia) 0.92f else 0.65f),
+                                topLeft = Offset(mBounds.left * scale - mPadXPx, mBounds.top * scale - mPadYPx),
+                                size = Size(mBounds.width() * scale + mPadXPx * 2f, mBounds.height() * scale + mPadYPx * 2f),
+                                cornerRadius = CornerRadius(22.dp.toPx()),
+                                style = Stroke(
+                                    width = (if (isDraggingMedia || isResizingMedia) 2.dp else 1.4.dp).toPx(),
+                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
                                 )
                             )
                         }

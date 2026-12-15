@@ -224,6 +224,8 @@ class CaveArtSettingsProvider : ContentProvider() {
             "glance_weather_summary" -> cursor.addRow(arrayOf(prefs.getString("glance_weather_summary", "Clear")))
             "glance_weather_source" -> cursor.addRow(arrayOf(prefs.getString("glance_weather_source", "System")))
             "glance_weather_updated" -> cursor.addRow(arrayOf(prefs.getLong("glance_weather_updated", 0L).toString()))
+            "lockscreen_media_style" -> cursor.addRow(arrayOf(LockscreenConfigStore.loadFromPrefs(prefs).lockscreenMediaStyle))
+            "lockscreen_media_waveform" -> cursor.addRow(arrayOf(if (LockscreenConfigStore.loadFromPrefs(prefs).lockscreenMediaShowWaveform) 1 else 0))
         }
         return cursor
     }

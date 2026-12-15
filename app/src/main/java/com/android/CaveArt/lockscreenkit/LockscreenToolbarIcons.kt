@@ -11,7 +11,7 @@ import kotlin.math.abs
 enum class ToolbarIconKind {
     STYLE, OPTIONS, FONT, COLOR, THICKNESS, ROUNDNESS, WIDTH, OUTLINE, OVERLAP,
     SURFACE, LAYOUT, ALIGN, DATE, SLANT, VIBRANCE, OPACITY, HEATMAP, DEPTH, ZOOM,
-    CUBE, CLOCK, SPARK, GRID, SCALE, TOGGLE
+    CUBE, CLOCK, SPARK, GRID, SCALE, TOGGLE, MEDIA
 }
 
 object LockscreenToolbarIcons {
@@ -75,6 +75,7 @@ object LockscreenToolbarIcons {
             label == "Color Palette" || isColor -> ToolbarIconKind.COLOR
             label == "Layout & Fit" || label == "Options" || isQuickChips -> ToolbarIconKind.OPTIONS
             label == "Gravity Slant" || lowId == "clock_gravity_intensity" -> ToolbarIconKind.SLANT
+            label == "Media Player" || lowId == "clock_media_player" -> ToolbarIconKind.MEDIA
             label == "Background Vibrance" || lowId == "bg_vibrance" -> ToolbarIconKind.VIBRANCE
             label == "Background Opacity" || lowId == "bg_opacity" || label == "Subject Opacity" || lowId == "subject_opacity" -> ToolbarIconKind.OPACITY
             label == "Heatmap Opacity" || lowId == "depth_opacity" -> ToolbarIconKind.HEATMAP
@@ -328,6 +329,12 @@ object LockscreenToolbarIcons {
             ToolbarIconKind.TOGGLE -> {
                 canvas.drawRoundRect(3.5f * u, 7.5f * u, 20.5f * u, 16.5f * u, 4.5f * u, 4.5f * u, p)
                 canvas.drawCircle(15.8f * u, 12f * u, 2.4f * u, fillP)
+            }
+            ToolbarIconKind.MEDIA -> {
+                canvas.drawCircle(12f * u, 12f * u, 8.4f * u, p)
+                canvas.drawCircle(10.6f * u, 14.5f * u, 1.9f * u, p)
+                canvas.drawLine(12.5f * u, 14.5f * u, 12.5f * u, 7.6f * u, p)
+                canvas.drawLine(12.5f * u, 7.6f * u, 15.6f * u, 8.8f * u, p)
             }
         }
     }

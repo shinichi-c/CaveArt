@@ -52,6 +52,13 @@ object LockscreenConfigStore {
             put("notificationY", config.notificationY.toDouble())
             put("notifClockX", config.notifClockX.toDouble())
             put("notifClockY", config.notifClockY.toDouble())
+            put("lockscreenMediaStyle", config.lockscreenMediaStyle)
+            put("lockscreenMediaShowWaveform", config.lockscreenMediaShowWaveform)
+            put("lockscreenMediaExpandedOnStart", config.lockscreenMediaExpandedOnStart)
+            put("lockscreenMediaSizePreset", config.lockscreenMediaSizePreset)
+            put("lockscreenMediaX", config.lockscreenMediaX.toDouble())
+            put("lockscreenMediaY", config.lockscreenMediaY.toDouble())
+            put("lockscreenMediaScale", config.lockscreenMediaScale.toDouble())
         }
 
         val floatsObj = JSONObject()
@@ -145,7 +152,14 @@ object LockscreenConfigStore {
                 notificationX = root.optDouble("notificationX", 0.0).toFloat(),
                 notificationY = root.optDouble("notificationY", -1.0).toFloat(),
                 notifClockX = root.optDouble("notifClockX", 0.0).toFloat(),
-                notifClockY = root.optDouble("notifClockY", -1.0).toFloat()
+                notifClockY = root.optDouble("notifClockY", -1.0).toFloat(),
+                lockscreenMediaStyle = root.optInt("lockscreenMediaStyle", 1),
+                lockscreenMediaShowWaveform = root.optBoolean("lockscreenMediaShowWaveform", true),
+                lockscreenMediaExpandedOnStart = root.optBoolean("lockscreenMediaExpandedOnStart", false),
+                lockscreenMediaSizePreset = root.optInt("lockscreenMediaSizePreset", 1),
+                lockscreenMediaX = root.optDouble("lockscreenMediaX", 0.0).toFloat(),
+                lockscreenMediaY = root.optDouble("lockscreenMediaY", -1.0).toFloat(),
+                lockscreenMediaScale = root.optDouble("lockscreenMediaScale", 1.0).toFloat()
             )
         } catch (_: Exception) {
             null

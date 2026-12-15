@@ -530,8 +530,27 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
         )
     }
 
+    private fun effectiveNotifStyle(): NotificationStyle {
+        val base = NotificationStyle.fromId(clockConfig.notificationStyle)
+        if (base == NotificationStyle.STOCK || base == NotificationStyle.HIDDEN) return base
+        val resolvedOverride = CaveArtXposedModule.activeStage?.currentLayout?.effectiveNotifStyleOverride
+        if (resolvedOverride != null) return resolvedOverride
+        val mediaView = CaveArtXposedModule.activeStage?.mediaView
+        val mediaActive = LockscreenMediaStyle.fromId(clockConfig.lockscreenMediaStyle) != LockscreenMediaStyle.DISABLED &&
+            (mediaView?.snapshot?.isActive == true)
+        val preset = mediaView?.effectiveSizePreset() ?: clockConfig.lockscreenMediaSizePreset
+        return if (mediaActive && preset >= 1) NotificationStyle.FROSTED_PILL else base
+    }
+
+    private fun effectiveNotifConfig(): LockscreenConfig {
+        val eff = effectiveNotifStyle()
+        return if (eff.id != clockConfig.notificationStyle) {
+            clockConfig.copy(notificationStyle = eff.id)
+        } else clockConfig
+    }
+
     private fun useRemoteCardsMode(): Boolean {
-        val style = NotificationStyle.fromId(clockConfig.notificationStyle)
+        val style = effectiveNotifStyle()
         return style == NotificationStyle.GROUPED_CARDS &&
             aodMorphProgress < 0.90f &&
             !CaveArtXposedModule.isEditModeActive &&
@@ -637,7 +656,8 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
 
     fun updateConfig(cfg: LockscreenConfig) {
         clockConfig = cfg
-        if (NotificationStyle.fromId(cfg.notificationStyle) != NotificationStyle.ICONS_ONLY) {
+        val effStyle = effectiveNotifStyle()
+        if (effStyle != NotificationStyle.ICONS_ONLY && effStyle != NotificationStyle.FROSTED_PILL) {
             peekGroupId = null
             peekProgress = 0f
         }
@@ -648,7 +668,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
     }
 
     fun updateVisibilityState() {
-        val style = NotificationStyle.fromId(clockConfig.notificationStyle)
+        val style = effectiveNotifStyle()
         val shouldShow = !CaveArtXposedModule.isEditModeActive &&
             !CaveArtXposedModule.isEditorDismissing &&
             !CaveArtXposedModule.isBouncerShowing &&
@@ -1427,7 +1447,8 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        val style = NotificationStyle.fromId(clockConfig.notificationStyle)
+        val effConfig = effectiveNotifConfig()
+        val style = NotificationStyle.fromId(effConfig.notificationStyle)
         if (groups.isEmpty() || style == NotificationStyle.STOCK || style == NotificationStyle.HIDDEN) {
             lastHitLayout = NotificationHitLayout()
             return
@@ -1494,7 +1515,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
         val activeExpanded = expandedGroupId ?: collapsingGroupId
         val notifH = NotificationKitRenderer.measureTotalHeightPx(
             groups = groups,
-            config = clockConfig,
+            config = effConfig,
             density = density,
             expandedGroupId = activeExpanded,
             expandProgress = expandProgress,
@@ -1585,7 +1606,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
                 NotificationKitRenderer.draw(
                     canvas = canvas,
                     groups = groups,
-                    config = clockConfig,
+                    config = effConfig,
                     screenW = sw,
                     screenH = sh,
                     topY = if (style == NotificationStyle.ICONS_ONLY && effAodMorph >= 0.5f) aodStripY else topY,

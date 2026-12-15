@@ -19,7 +19,9 @@ import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.LruCache
+import android.media.session.MediaSession
 import com.android.CaveArt.lockscreenkit.AtAGlanceDataCollector
+import com.android.CaveArt.lockscreenkit.LockscreenMediaSessionController
 import com.android.CaveArt.lockscreenkit.LockNotifAction
 import com.android.CaveArt.lockscreenkit.LockNotifAppGroup
 import com.android.CaveArt.lockscreenkit.LockNotifMessage
@@ -1096,6 +1098,7 @@ object CaveArtNotifSystemBridge {
         val avatarPx = (40f * density).toInt().coerceIn(40, 112)
         var transportTitle: String? = null
         var transportArtist: String? = null
+        var sawTransportSbn: StatusBarNotification? = null
 
         for ((sbn, entryRanking) in rawEntries) {
             val n = sbn.notification ?: continue
@@ -1114,6 +1117,16 @@ object CaveArtNotifSystemBridge {
             val isSummary = (n.flags and Notification.FLAG_GROUP_SUMMARY) != 0
             if (isSummary && groupsWithChildren.contains(sbn.groupKey)) continue
             if (n.category == Notification.CATEGORY_TRANSPORT) {
+                if (sawTransportSbn == null) {
+                    sawTransportSbn = sbn
+                    val token = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        n.extras?.getParcelable(Notification.EXTRA_MEDIA_SESSION, MediaSession.Token::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        n.extras?.getParcelable(Notification.EXTRA_MEDIA_SESSION) as? MediaSession.Token
+                    }
+                    LockscreenMediaSessionController.onTransportNotification(context, sbn, token)
+                }
                 if (transportTitle == null) {
                     val ex = n.extras
                     val t = ex?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()
@@ -1247,6 +1260,9 @@ object CaveArtNotifSystemBridge {
             byApp.getOrPut(groupId) { mutableListOf() }.add(sbn to msg)
         }
 
+        if (sawTransportSbn == null) {
+            LockscreenMediaSessionController.clearTransportNotification()
+        }
         AtAGlanceDataCollector.updateMediaFallback(transportTitle, transportArtist)
 
         if (byApp.isEmpty()) return emptyList()

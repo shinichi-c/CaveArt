@@ -311,6 +311,23 @@ fun ClockStudio(
                         )
                     )
                 }
+                add(
+                    LayerAction(
+                        id = "clock_media_player",
+                        label = "Media Player",
+                        icon = Icons.Outlined.MusicNote,
+                        toolType = ContextualToolType.CHOICE,
+                        clockControl = ClockControl.Choice(
+                            id = "clock_media_player",
+                            label = "Media Player",
+                            icon = ClockIcon.OPTIONS,
+                            options = LockscreenMediaStyle.values().map {
+                                ClockControl.ChoiceOption(it.id.toString(), it.label)
+                            },
+                            defaultKey = LockscreenMediaStyle.DYNAMIC_ISLAND.id.toString()
+                        )
+                    )
+                )
             }
             ActiveLayerTab.SUBJECT -> listOf(
                 LayerAction(
@@ -551,6 +568,7 @@ fun ClockStudio(
                             val slotKey: Any = when {
                                 !isEditingNotifications && isStyleBrowseMode -> "STYLE_FAST_SCROLL"
                                 activeAction.id == "notif_options" -> "NOTIF_OPTIONS"
+                                activeAction.id == "clock_media_player" -> "MEDIA_PLAYER"
                                 activeAction.toolType == ContextualToolType.CHOICE -> "CHOICE_${activeAction.id}"
                                 else -> activeAction.toolType
                             }
@@ -579,6 +597,11 @@ fun ClockStudio(
                                     )
                                 } else if (key == "NOTIF_OPTIONS") {
                                     CompactNotifOptionsStrip(
+                                        config = state.lockscreenConfig,
+                                        onConfigChange = { next -> state.updateConfig { next } }
+                                    )
+                                } else if (key == "MEDIA_PLAYER") {
+                                    CompactMediaSelectorStrip(
                                         config = state.lockscreenConfig,
                                         onConfigChange = { next -> state.updateConfig { next } }
                                     )
@@ -797,7 +820,8 @@ fun ClockStudio(
                                 atGlanceRefreshTick = atGlanceRefreshTick,
                                 showNotificationPreview = showNotificationPreview,
                                 isEditingNotifications = isEditingNotifications,
-                                isClockSelected = !isEditingNotifications && activeLayerTab == ActiveLayerTab.CLOCK,
+                                isClockSelected = !isEditingNotifications && activeLayerTab == ActiveLayerTab.CLOCK && activeAction.id != "clock_media_player",
+                                isMediaSelected = !isEditingNotifications && !isStyleBrowseMode && activeAction.id == "clock_media_player",
                                 onDateClick = {
                                     isEditingNotifications = false
                                     showDateCustomizeSheet = true

@@ -341,8 +341,10 @@ object AtAGlanceDataCollector {
     fun collect(context: Context, config: LockscreenConfig, nowMillis: Long = System.currentTimeMillis()): AtAGlanceSnapshot {
         ensureTorchListener(context)
 
+        val suppressMediaByPlayer = LockscreenMediaStyle.fromId(config.lockscreenMediaStyle) != LockscreenMediaStyle.DISABLED &&
+            LockscreenMediaSessionController.currentSnapshot.isActive
         val cacheKey = "${config.dateFormat}|${config.atGlanceWeather}|${config.atGlanceAlarm}|" +
-            "${config.atGlanceBattery}|${config.atGlanceMedia}|${config.atGlanceStatus}|" +
+            "${config.atGlanceBattery}|${config.atGlanceMedia}|${config.atGlanceStatus}|$suppressMediaByPlayer|" +
             "${lastWeatherReadMs}|${lastSmartspaceMs}|${lastMediaFallbackMs}|${isTorchCurrentlyOn}|${nowMillis / 30_000L}"
         val existing = cachedSnapshot
         if (existing != null && cachedSnapshotKey == cacheKey && (nowMillis - cachedSnapshotMs) in 0L..1500L) {
@@ -353,7 +355,7 @@ object AtAGlanceDataCollector {
         val weather = if (config.atGlanceWeather) readLocalWeather(context, nowMillis) else null
         val alarmText = if (config.atGlanceAlarm) readNextAlarm(context, nowMillis) else null
         val (pct, charging, etaMins) = if (config.atGlanceBattery) readBattery(context) else Triple(100, false, -1)
-        val (mediaTitle, mediaArtist) = if (config.atGlanceMedia) readActiveMedia(context, nowMillis) else Pair(null, null)
+        val (mediaTitle, mediaArtist) = if (config.atGlanceMedia && !suppressMediaByPlayer) readActiveMedia(context, nowMillis) else Pair(null, null)
         val dnd = if (config.atGlanceStatus) readDndState(context) else false
         val torch = if (config.atGlanceStatus) isTorchCurrentlyOn else false
         val powerSave = if (config.atGlanceBattery || config.atGlanceStatus) readPowerSaveState(context) else false
@@ -766,7 +768,10 @@ object AtAGlanceRenderer {
         }
     }
 
-    fun extractContextSignal(snapshot: AtAGlanceSnapshot): Pair<String?, GlanceIconKind> {
+    fun extractContextSignal(
+        snapshot: AtAGlanceSnapshot,
+        suppressMedia: Boolean = false
+    ): Pair<String?, GlanceIconKind> {
         val safeSmartspace = snapshot.smartspaceText?.takeIf {
             val l = it.lowercase(Locale.ENGLISH)
             !l.contains("torch") && !l.contains("flashlight")
@@ -774,7 +779,7 @@ object AtAGlanceRenderer {
         return when {
             snapshot.isFlashlightOn -> "Torch on • Tap to turn off" to GlanceIconKind.TORCH
             !safeSmartspace.isNullOrBlank() -> safeSmartspace to GlanceIconKind.SMARTSPACE
-            !snapshot.mediaTitle.isNullOrBlank() -> {
+            !suppressMedia && !snapshot.mediaTitle.isNullOrBlank() -> {
                 val txt = if (!snapshot.mediaArtist.isNullOrBlank()) {
                     "${snapshot.mediaTitle} • ${snapshot.mediaArtist}"
                 } else {
@@ -805,7 +810,8 @@ object AtAGlanceRenderer {
         snapshot: AtAGlanceSnapshot,
         density: Float,
         dateSizeSp: Float,
-        maxScreenWidthPx: Float = 1080f
+        maxScreenWidthPx: Float = 1080f,
+        suppressMedia: Boolean = false
     ): AtAGlanceMeasureResult {
         val style = AtAGlanceStyle.fromId(config.atGlanceStyle)
         val weather = snapshot.weather
@@ -813,7 +819,7 @@ object AtAGlanceRenderer {
         val weatherIcon = weather?.let {
             AtAGlanceDataCollector.weatherIconForCode(it.weatherCode, it.isDay)
         } ?: GlanceIconKind.NONE
-        val (contextText, contextIcon) = extractContextSignal(snapshot)
+        val (contextText, contextIcon) = extractContextSignal(snapshot, suppressMedia)
 
         val basePrimarySp = dateSizeSp.coerceIn(13f, 20f)
         primaryPaint.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -979,9 +985,10 @@ object AtAGlanceRenderer {
         fallbackColors: WallpaperColors? = null,
         sampleCenterX: Float = centerX,
         sampleTopY: Float = topY,
-        alphaScale: Float = 1f
+        alphaScale: Float = 1f,
+        suppressMedia: Boolean = false
     ): AtAGlanceMeasureResult {
-        val m = measure(config, snapshot, density, dateSizeSp, maxScreenWidthPx)
+        val m = measure(config, snapshot, density, dateSizeSp, maxScreenWidthPx, suppressMedia)
         val resolvedColor = AtAGlanceColorResolver.resolveForWallpaper(
             wallpaperBitmap = wallpaperBitmap,
             screenW = screenW,

@@ -184,6 +184,7 @@ class CaveArtXposedModule : XposedModule() {
         val customClockId = View.generateViewId()
         val customDateId = View.generateViewId()
         val customNotifsId = View.generateViewId()
+        val customMediaId = View.generateViewId()
 
         var topMarginPx = 300
         var effectiveTopMarginPx = 300
@@ -196,6 +197,7 @@ class CaveArtXposedModule : XposedModule() {
         var activeClock: VectorTextClock? = null
         var activeDate: IndependentDateView? = null
         var activeNotifsView: LockscreenNotificationsView? = null
+        var activeMediaView: LockscreenMediaView? = null
         var activeRootLayout: ViewGroup? = null
         var activeEditorOverlay: LockscreenEditorOverlay? = null
 
@@ -211,6 +213,7 @@ class CaveArtXposedModule : XposedModule() {
         @Volatile var keyguardStateControllerObj: Any? = null
         @Volatile var lastDownWasOnClock = false
         @Volatile var downInsideNotifs = false
+        @Volatile var downInsideMedia = false
         @Volatile var lastNotifUserActivityMs = 0L
         @Volatile var keyguardSettingsButtonId = 0
 
@@ -249,6 +252,15 @@ class CaveArtXposedModule : XposedModule() {
             val clock = activeClock ?: return false
             val style = NotificationStyle.fromId(clock.clockConfig.notificationStyle)
             return !isEditModeActive && isKeyguardActive(clock.context) && style.hidesStockNsslOnKeyguard
+        }
+
+        fun shouldHideStockMedia(): Boolean {
+            val clock = activeClock ?: return false
+            val style = LockscreenMediaStyle.fromId(clock.clockConfig.lockscreenMediaStyle)
+            return !isEditModeActive &&
+                isKeyguardActive(clock.context) &&
+                style != LockscreenMediaStyle.DISABLED &&
+                LockscreenMediaSessionController.currentSnapshot.isActive
         }
 
         fun getCompactClockTopPx(context: Context): Float {
@@ -420,8 +432,11 @@ class CaveArtXposedModule : XposedModule() {
                     }
                     activeRootLayout?.let { root ->
                         SystemUIHider.syncKeyguardNotificationVisibility(root, shouldHideStockNotifs())
+                        SystemUIHider.syncKeyguardMediaVisibility(root, shouldHideStockMedia())
                     }
                     activeNotifsView?.invalidate()
+                    activeMediaView?.updateVisibilityState()
+                    activeMediaView?.invalidate()
                 }
             }
             if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -766,6 +781,7 @@ class CaveArtXposedModule : XposedModule() {
             val clock = activeClock
             val date = activeDate
             val notifs = activeNotifsView
+            val media = activeMediaView
 
             if (active) {
                 isEditorDismissing = false
@@ -782,6 +798,9 @@ class CaveArtXposedModule : XposedModule() {
                 notifs?.animate()?.cancel()
                 notifs?.alpha = 0f
                 notifs?.updateVisibilityState()
+                media?.animate()?.cancel()
+                media?.alpha = 0f
+                media?.updateVisibilityState()
             } else {
                 for (i in 0 until root.childCount) {
                     val child = root.getChildAt(i)
@@ -792,8 +811,10 @@ class CaveArtXposedModule : XposedModule() {
                         notifs?.updateVisibilityState()
                         if (!isEditorDismissing) {
                             notifs?.animate()?.alpha(1f)?.setDuration(180L)?.start()
+                            media?.animate()?.alpha(1f)?.setDuration(180L)?.start()
                         } else {
                             notifs?.alpha = 0f
+                            media?.alpha = 0f
                         }
                         stage?.applySynchronizedFrame()
                         continue
@@ -804,6 +825,7 @@ class CaveArtXposedModule : XposedModule() {
                 }
                 savedChildAlphas.clear()
                 SystemUIHider.syncKeyguardNotificationVisibility(root, shouldHideStockNotifs())
+                SystemUIHider.syncKeyguardMediaVisibility(root, shouldHideStockMedia())
             }
             date?.invalidate()
             notifs?.invalidate()
@@ -842,10 +864,12 @@ class CaveArtXposedModule : XposedModule() {
             }
 
             notifs?.updateConfig(cfg)
+            activeMediaView?.updateConfig(cfg)
             activeStage?.applySynchronizedFrame()
             clock.syncFrameLoop()
             activeRootLayout?.let { root ->
                 SystemUIHider.syncKeyguardNotificationVisibility(root, shouldHideStockNotifs())
+                SystemUIHider.syncKeyguardMediaVisibility(root, shouldHideStockMedia())
             }
         }
 
@@ -986,6 +1010,24 @@ class CaveArtXposedModule : XposedModule() {
         } catch (_: Throwable) {}
     }
 
+    private fun dispatchMotionToMedia(
+        windowView: ViewGroup,
+        media: LockscreenMediaView,
+        ev: MotionEvent
+    ): Boolean {
+        val winLoc = IntArray(2)
+        val mediaLoc = IntArray(2)
+        windowView.getLocationOnScreen(winLoc)
+        media.getLocationOnScreen(mediaLoc)
+        val localEv = MotionEvent.obtain(ev)
+        localEv.offsetLocation((winLoc[0] - mediaLoc[0]).toFloat(), (winLoc[1] - mediaLoc[1]).toFloat())
+        return try {
+            media.dispatchTouchEvent(localEv)
+        } finally {
+            localEv.recycle()
+        }
+    }
+
     private fun dispatchMotionToNotifs(
         windowView: ViewGroup,
         notifs: LockscreenNotificationsView,
@@ -1045,6 +1087,7 @@ class CaveArtXposedModule : XposedModule() {
                 if (isEditModeActive && overlay != null && overlay.isAttachedToWindow && overlay.visibility == View.VISIBLE) {
                     cancelPending()
                     downInsideNotifs = false
+                    downInsideMedia = false
                     return@intercept overlay.dispatchTouchEvent(ev)
                 }
 
@@ -1072,7 +1115,32 @@ class CaveArtXposedModule : XposedModule() {
                     clock.isShown
 
                 val notifs = activeNotifsView
-                
+                val mediaView = activeMediaView
+
+                if (downInsideMedia) {
+                    if (!isAwakeKeyguard || mediaView == null || !mediaView.isAttachedToWindow || mediaView.visibility != View.VISIBLE) {
+                        downInsideMedia = false
+                        if (mediaView != null && mediaView.isAttachedToWindow) {
+                            val cancelEv = MotionEvent.obtain(ev).apply { action = MotionEvent.ACTION_CANCEL }
+                            try { dispatchMotionToMedia(windowView, mediaView, cancelEv) } finally { cancelEv.recycle() }
+                        }
+                        return@intercept chain.proceed()
+                    }
+                    when (ev.actionMasked) {
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            downInsideMedia = false
+                            pokeNotifUserActivity(ctx, force = true)
+                            dispatchMotionToMedia(windowView, mediaView, ev)
+                            return@intercept true
+                        }
+                        else -> {
+                            pokeNotifUserActivity(ctx)
+                            dispatchMotionToMedia(windowView, mediaView, ev)
+                            return@intercept true
+                        }
+                    }
+                }
+
                 if (downInsideNotifs) {
                     if (!isAwakeKeyguard || notifs == null || !notifs.isAttachedToWindow || notifs.visibility != View.VISIBLE) {
                         downInsideNotifs = false
@@ -1111,6 +1179,22 @@ class CaveArtXposedModule : XposedModule() {
                         val rawY = ev.rawY
                         val nearUdfps = cachedUdfpsRadius > 0f && cachedUdfpsX > 0f &&
                             hypot((rawX - cachedUdfpsX).toDouble(), (rawY - cachedUdfpsY).toDouble()) < (cachedUdfpsRadius * 1.45)
+
+                        val hitMedia = !nearUdfps &&
+                            mediaView != null &&
+                            mediaView.isAttachedToWindow &&
+                            mediaView.visibility == View.VISIBLE &&
+                            mediaView.containsScreenPoint(rawX, rawY)
+
+                        if (hitMedia && mediaView != null) {
+                            pendingDismissExpandedOnUp = false
+                            pendingGlanceTap = false
+                            lastDownWasOnClock = false
+                            downInsideMedia = true
+                            pokeNotifUserActivity(ctx, force = true)
+                            dispatchMotionToMedia(windowView, mediaView, ev)
+                            return@intercept true
+                        }
 
                         val hitNotif = !nearUdfps &&
                             notifs != null &&
@@ -1320,6 +1404,7 @@ class CaveArtXposedModule : XposedModule() {
                             statusBarState = newState
                             if (newState == 0) {
                                 downInsideNotifs = false
+                                downInsideMedia = false
                                 isBouncerShowing = false
                                 isQsExpanded = false
                                 activeNotifsView?.post { activeNotifsView?.resetAmbientStateImmediate() }
@@ -1335,6 +1420,8 @@ class CaveArtXposedModule : XposedModule() {
                                 }
                                 activeNotifsView?.updateVisibilityState()
                                 activeNotifsView?.invalidate()
+                                activeMediaView?.updateVisibilityState()
+                                activeMediaView?.invalidate()
                             }
                         }
                         res
@@ -1351,6 +1438,9 @@ class CaveArtXposedModule : XposedModule() {
                             activeNotifsView?.post {
                                 val nextAmt = if (!dozing) 0f else (activeNotifsView?.dozeAmount ?: 1f)
                                 activeNotifsView?.updateAmbientState(dozing, nextAmt)
+                                activeMediaView?.isDozingState = dozing
+                                activeMediaView?.dozeAmount = nextAmt
+                                activeMediaView?.updateVisibilityState()
                                 activeStage?.applySynchronizedFrame()
                                 activeClock?.let { clk ->
                                     val st = NotificationStyle.fromId(clk.clockConfig.notificationStyle)
@@ -1374,6 +1464,9 @@ class CaveArtXposedModule : XposedModule() {
                             val clamped = amount.coerceIn(0f, 1f)
                             activeNotifsView?.post {
                                 activeNotifsView?.updateAmbientState(isDozing, clamped)
+                                activeMediaView?.isDozingState = isDozing
+                                activeMediaView?.dozeAmount = clamped
+                                activeMediaView?.updateVisibilityState()
                                 activeStage?.applySynchronizedFrame()
                                 activeClock?.let { clk ->
                                     val st = NotificationStyle.fromId(clk.clockConfig.notificationStyle)
@@ -1605,10 +1698,17 @@ class CaveArtXposedModule : XposedModule() {
                                 updateVisibilityState()
                             }
 
+                            val myCustomMedia = stage.mediaView.apply {
+                                clockConfig = initialConfig
+                                isDozingState = isDozing
+                                updateVisibilityState()
+                            }
+
                             activeStage = stage
                             activeClock = myCustomClock
                             activeDate = myCustomDate
                             activeNotifsView = myCustomNotifs
+                            activeMediaView = myCustomMedia
 
                             AtAGlanceDataCollector.ensureTorchListener(context)
                             AtAGlanceDataCollector.onTorchStateChanged = {
@@ -1636,7 +1736,11 @@ class CaveArtXposedModule : XposedModule() {
                                     if (myCustomNotifs.alpha != 0f) myCustomNotifs.alpha = 0f
                                     if (myCustomNotifs.visibility != View.GONE) myCustomNotifs.visibility = View.GONE
                                 }
-                                SystemUIHider.forceHideOnPreDraw(rootLayout, hideStockNotifs = shouldHideStockNotifs())
+                                SystemUIHider.forceHideOnPreDraw(
+                                    rootLayout,
+                                    hideStockNotifs = shouldHideStockNotifs(),
+                                    hideStockMedia = shouldHideStockMedia()
+                                )
                                 true
                             }
 
@@ -1700,12 +1804,14 @@ class CaveArtXposedModule : XposedModule() {
                                                 cachedUdfpsY = intent.getFloatExtra("udfps_y", -1f)
                                                 cachedUdfpsRadius = r
                                                 myCustomNotifs.invalidate()
+                                                myCustomMedia.invalidate()
                                             }
                                         }
                                         Intent.ACTION_WALLPAPER_CHANGED -> {
                                             LockscreenEditorOverlay.invalidateBackdropCache()
                                             myCustomDate.reloadWallpaperAppearanceAsync()
                                             myCustomNotifs.reloadWallpaperAppearanceAsync()
+                                            myCustomMedia.reloadWallpaperAppearanceAsync()
                                         }
                                         "com.android.CaveArt.UPDATE_AT_A_GLANCE",
                                         AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED,
@@ -1724,12 +1830,14 @@ class CaveArtXposedModule : XposedModule() {
                                         }
                                         Intent.ACTION_SCREEN_OFF -> {
                                             downInsideNotifs = false
+                                            downInsideMedia = false
                                             isBouncerShowing = false
                                             isQsExpanded = false
                                             if (isEditModeActive || isEditorDismissing) {
                                                 activeEditorOverlay?.dismissImmediate(save = false)
                                             }
                                             myCustomNotifs.updateVisibilityState()
+                                            myCustomMedia.updateVisibilityState()
                                         }
                                         LockscreenConfigStore.ACTION_CLOCKKIT_UPDATED -> {
                                             val newCfg = LockscreenConfigStore.fromJson(
@@ -1772,6 +1880,7 @@ class CaveArtXposedModule : XposedModule() {
                                             AtAGlanceDataCollector.invalidateCache()
                                             if (intent.action == Intent.ACTION_USER_PRESENT) {
                                                 downInsideNotifs = false
+                                                downInsideMedia = false
                                                 isBouncerShowing = false
                                                 isQsExpanded = false
                                                 myCustomNotifs.resetAmbientStateImmediate()
@@ -1787,6 +1896,7 @@ class CaveArtXposedModule : XposedModule() {
                                                 scanHiddenSmartspaceOrOmniJaws(context, rootLayout)
                                                 myCustomDate.reloadWallpaperAppearanceAsync()
                                                 myCustomNotifs.reloadWallpaperAppearanceAsync()
+                                                myCustomMedia.reloadWallpaperAppearanceAsync()
                                                 CaveArtNotifSystemBridge.scheduleRefresh(context)
                                             }
                                             if (isEditModeActive) return
@@ -1946,7 +2056,12 @@ class CaveArtXposedModule : XposedModule() {
                             } catch (_: Exception) {}
                         }
 
-                        SystemUIHider.hideInConstraintSet(cs, constraintSetClass, hideStockNotifs = shouldHideStockNotifs())
+                        SystemUIHider.hideInConstraintSet(
+                            cs,
+                            constraintSetClass,
+                            hideStockNotifs = shouldHideStockNotifs(),
+                            hideStockMedia = shouldHideStockMedia()
+                        )
                         result
                     }
                 } catch (_: Exception) {}
@@ -1988,11 +2103,13 @@ class CaveArtXposedModule : XposedModule() {
         clock.syncFrameLoop()
         date.updateTimeDirectly()
         activeNotifsView?.updateConfig(cfg)
+        activeMediaView?.updateConfig(cfg)
 
         val shouldShift = shouldCollapseClockForNotifications(context, CaveArtNotifSystemBridge.activeGroups)
         updateNotificationShift(context, shouldShift)
         activeStage?.applySynchronizedFrame()
         SystemUIHider.syncKeyguardNotificationVisibility(rootLayout, shouldHideStockNotifs())
+        SystemUIHider.syncKeyguardMediaVisibility(rootLayout, shouldHideStockMedia())
     }
 }
 
@@ -2017,6 +2134,18 @@ class UnifiedLockscreenStage(context: Context) : android.widget.FrameLayout(cont
         translationZ = 55f
         elevation = 55f
     }
+    
+    val mediaBackdropView = LockscreenMediaBackdropView(context).apply {
+        translationZ = 45f
+        elevation = 45f
+    }
+
+    val mediaView = LockscreenMediaView(context).apply {
+        id = CaveArtXposedModule.customMediaId
+        translationZ = 58f
+        elevation = 58f
+        backdropViewRef = mediaBackdropView
+    }
 
     var collapseProgress: Float = 0f
         private set
@@ -2032,16 +2161,18 @@ class UnifiedLockscreenStage(context: Context) : android.widget.FrameLayout(cont
         isFocusable = false
         clipChildren = false
         clipToPadding = false
+        addView(mediaBackdropView, LayoutParams(-1, -1))
         addView(clockView, LayoutParams(-1, -1))
         addView(dateView, LayoutParams(-1, -1))
         addView(notifsView, LayoutParams(-1, -1))
+        addView(mediaView, LayoutParams(-1, -1))
     }
 
     override fun onTouchEvent(event: MotionEvent?): Boolean = false
 
     fun solveIdleCollapseState(groups: List<LockNotifAppGroup>, peekGroupId: String?): Boolean {
         val density = resources.displayMetrics.density
-        val cfg = clockView.clockConfig
+        val cfg = mediaView.effectiveConfigForSolver()
         val isAmbient = CaveArtXposedModule.isDozing || notifsView.dozeAmount >= 0.30f
         return LockscreenLayoutSolver.solve(
             context = context,
@@ -2067,7 +2198,7 @@ class UnifiedLockscreenStage(context: Context) : android.widget.FrameLayout(cont
         val density = resources.displayMetrics.density
         val cfg = clockView.clockConfig
         val isAmbient = CaveArtXposedModule.isDozing || notifsView.dozeAmount >= 0.30f
-        return LockscreenLayoutSolver.solve(
+        val notifTarget = LockscreenLayoutSolver.solve(
             context = context,
             config = cfg,
             screenW = CaveArtXposedModule.screenW,
@@ -2088,13 +2219,19 @@ class UnifiedLockscreenStage(context: Context) : android.widget.FrameLayout(cont
             collisionMap = clockView.collisionMap,
             isEditMode = CaveArtXposedModule.isEditModeActive,
             isAmbient = isAmbient,
-            actualIdleClockBounds = if (collapseProgress <= 0.001f && !clockView.lastRenderedBounds.isEmpty) clockView.lastRenderedBounds else null
+            actualIdleClockBounds = if (collapseProgress <= 0.001f && !clockView.lastRenderedBounds.isEmpty) clockView.lastRenderedBounds else null,
+            mediaSnapshot = mediaView.snapshot,
+            mediaExpandProgress = if (mediaView.isExpanded()) 1f else 0f
         ).targetCollapseProgress
+        val mediaTarget = if (mediaView.isExpanded()) 1f else 0f
+        return max(notifTarget, mediaTarget)
     }
 
     fun setCollapsedForNotifications(collapsed: Boolean, immediate: Boolean = false) {
-        val target = if (collapsed) solveTargetCollapseProgress(notifsView.groups).coerceAtLeast(0.01f) else 0f
-        setTargetCollapseProgress(target, immediate)
+        val mediaTargetN = if (mediaView.isExpanded()) 1f else 0f
+        val notifTarget = if (collapsed) solveTargetCollapseProgress(notifsView.groups).coerceAtLeast(0.01f) else 0f
+        val mediaTarget = mediaTargetN
+        setTargetCollapseProgress(maxOf(notifTarget, mediaTarget), immediate)
     }
 
     fun setTargetCollapseProgress(target: Float, immediate: Boolean = false) {
@@ -2167,7 +2304,10 @@ class UnifiedLockscreenStage(context: Context) : android.widget.FrameLayout(cont
             collisionMap = clockView.collisionMap,
             isEditMode = CaveArtXposedModule.isEditModeActive,
             isAmbient = isAmbient,
-            actualIdleClockBounds = if (collapseProgress <= 0.001f && !clockView.lastRenderedBounds.isEmpty) clockView.lastRenderedBounds else null
+            actualIdleClockBounds = if (collapseProgress <= 0.001f && !clockView.lastRenderedBounds.isEmpty) clockView.lastRenderedBounds else null,
+            
+            mediaSnapshot = mediaView.snapshot,
+            mediaExpandProgress = if (mediaView.isExpanded()) 1f else 0f
         )
         currentLayout = resolved
 
@@ -2185,8 +2325,16 @@ class UnifiedLockscreenStage(context: Context) : android.widget.FrameLayout(cont
             dateView.applySolvedPosition(resolved.dateSizeSp, resolved.dateCenterX, resolved.dateTopY)
         }
 
+        if (!CaveArtXposedModule.isEditModeActive) {
+            notifsView.alpha = 1f
+        }
+        if (mediaView.snapshot.isActive && LockscreenMediaStyle.fromId(cfg.lockscreenMediaStyle) != LockscreenMediaStyle.DISABLED) {
+            mediaView.applySolvedCardRect(resolved.mediaRect, MediaSizePreset.fromId(resolved.effectiveMediaPreset))
+        }
+        notifsView.updateVisibilityState()
         notifsView.updateCardsContainerPositionOnly()
         notifsView.invalidate()
+        mediaView.invalidate()
     }
 
     override fun onDetachedFromWindow() {
@@ -2630,11 +2778,14 @@ class IndependentDateView(context: Context) : View(context) {
             }
         }
 
+        val mediaActive = LockscreenMediaStyle.fromId(clockConfig.lockscreenMediaStyle) != LockscreenMediaStyle.DISABLED &&
+            LockscreenMediaSessionController.currentSnapshot.isActive
+        val dateRenderCfg = clockConfig
         AtAGlanceRenderer.drawAuto(
             canvas = canvas,
             centerX = drawCX,
             topY = drawTopY,
-            config = clockConfig,
+            config = dateRenderCfg,
             snapshot = currentSnapshotOrCollect(),
             density = density,
             dateSizeSp = effSizeSp,
@@ -2645,7 +2796,8 @@ class IndependentDateView(context: Context) : View(context) {
             wallpaperZoom = zoom,
             fallbackColors = cachedWallpaperColors,
             sampleCenterX = sampleCX,
-            sampleTopY = sampleTopY
+            sampleTopY = sampleTopY,
+            suppressMedia = mediaActive
         )
     }
 }
@@ -3040,7 +3192,8 @@ class VectorTextClock(context: Context) : TextClock(context) {
             atGlanceSnapshot = snap
         )
 
-        val renderRes = ClockEngine.renderForSystemUI(canvas, style, frame, clockConfig)
+        val effectiveClockCfg = solvedLayout?.effectiveConfig ?: clockConfig
+        val renderRes = ClockEngine.renderForSystemUI(canvas, style, frame, effectiveClockCfg)
         lastRenderedBounds.set(renderRes.boundsOnScreen)
         if (renderRes.interactiveGlanceBounds != null) {
             lastGlanceBounds.set(renderRes.interactiveGlanceBounds)
