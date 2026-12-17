@@ -113,8 +113,8 @@ class AdaptiveVectorClockStyle : BaseClockStyle() {
         val isVert = config.getString(id, "layout", "horizontal") == "vertical"
         val isStretch = config.getBool(id, "stretch", false)
 
-        val collapsedH = min(baseH, 74f)
-        val collapsedM = min(baseM, 70f)
+        val collapsedH = min(baseH, 68f)
+        val collapsedM = min(baseM, 64f)
         val curH = (baseH + (collapsedH - baseH) * ctx.notificationProgress) * ctx.density
         val curM = (baseM + (collapsedM - baseM) * ctx.notificationProgress) * ctx.density
 
@@ -156,13 +156,17 @@ class AdaptiveVectorClockStyle : BaseClockStyle() {
         }
 
         val strokePad = (strokeW * ctx.density * 0.5f) + (8f * ctx.density)
+        val fullStrokePx = strokeW * ctx.density
 
         return ClockMeasureResult(
             contentWidthPx = w + strokePad * 2f,
-            contentHeightPx = finalContentH + (strokeW * ctx.density * 0.5f),
+            contentHeightPx = finalContentH + fullStrokePx,
             topPadPx = strokePad,
             bottomPadPx = strokePad,
-            notificationCollapsedHeightPx = min(baseH, 85f) * ctx.density * 1.15f
+            notificationCollapsedHeightPx = maxOf(
+                finalContentH + fullStrokePx,
+                min(baseH, 68f) * ctx.density * 1.18f + fullStrokePx
+            )
         )
     }
 
@@ -176,8 +180,8 @@ class AdaptiveVectorClockStyle : BaseClockStyle() {
         val isStretch = config.getBool(id, "stretch", false)
         val isVert = config.getString(id, "layout", "horizontal") == "vertical"
 
-        val collapsedH = min(baseH, 74f)
-        val collapsedM = min(baseM, 70f)
+        val collapsedH = min(baseH, 68f)
+        val collapsedM = min(baseM, 64f)
         val hPx = (baseH + (collapsedH - baseH) * frame.notificationProgress) * frame.density
         val mPx = (baseM + (collapsedM - baseM) * frame.notificationProgress) * frame.density
 

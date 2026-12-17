@@ -82,7 +82,20 @@ class LockscreenMediaView(context: Context) : View(context) {
     var dozeAmount: Float = 0f
 
     private var activePreset: MediaSizePreset = MediaSizePreset.MEDIUM
-    private var manualPresetOverride: MediaSizePreset? = null
+    private var heroPosterOpen: Boolean = false
+    private var heroPosterProgress: Float = 0f
+    private val heroPosterHolder = FloatValueHolder(0f)
+    private var heroPosterSpring: SpringAnimation? = null
+
+    private var runtimeResizeMode: Boolean = false
+    private var liveResizeOverrideRect: RectF? = null
+    private var isResizingWithArc: Boolean = false
+    private var resizeStartP: Float = 0f
+    private var resizeAnchorCx: Float = 0f
+    private var resizeAnchorBottom: Float = 0f
+    private var lastSnappedPresetId: Int = -1
+    private val longPressHandler = Handler(Looper.getMainLooper())
+    private var longPressRunnable: Runnable? = null
 
     private val currentCardRect = RectF()
     private val targetCardRect = RectF()
@@ -117,15 +130,22 @@ class LockscreenMediaView(context: Context) : View(context) {
             marqueeElapsedSec = 0f
         }
         snapshot = next
-        if (!wasActive && next.isActive) {
-            manualPresetOverride = null
-        } else if (!next.isActive) {
-            manualPresetOverride = null
+        if (!next.isActive) {
+            heroPosterOpen = false
+            heroPosterProgress = 0f
+            heroPosterSpring?.cancel()
+            runtimeResizeMode = false
+            liveResizeOverrideRect = null
         }
         updateVisibilityState()
         syncBackdropView()
         syncFrameLoop()
+        CaveArtXposedModule.refreshClockCollapseState(context)
         CaveArtXposedModule.activeStage?.applySynchronizedFrame()
+        CaveArtXposedModule.activeNotifsView?.let { nv ->
+            nv.updateVisibilityState()
+            nv.invalidate()
+        }
         CaveArtXposedModule.activeRootLayout?.let { root ->
             SystemUIHider.syncKeyguardMediaVisibility(root, CaveArtXposedModule.shouldHideStockMedia())
         }
@@ -159,15 +179,62 @@ class LockscreenMediaView(context: Context) : View(context) {
         isFocusable = false
     }
 
-    fun effectiveSizePreset(): Int = (manualPresetOverride ?: activePreset).id
+    fun effectiveSizePreset(): Int = activePreset.id
 
-    fun effectiveConfigForSolver(): LockscreenConfig {
-        val ov = manualPresetOverride ?: return clockConfig
-        val style = if (ov == MediaSizePreset.BIG) LockscreenMediaStyle.HERO_POSTER.id else LockscreenMediaStyle.DYNAMIC_ISLAND.id
-        return clockConfig.copy(lockscreenMediaStyle = style, lockscreenMediaSizePreset = ov.id)
+    fun effectiveConfigForSolver(): LockscreenConfig = clockConfig
+
+    fun isHeroPosterOpen(): Boolean = heroPosterOpen || heroPosterProgress > 0.01f
+
+    fun heroPosterExpandProgress(): Float = heroPosterProgress
+
+    fun isRuntimeResizeActive(): Boolean = runtimeResizeMode
+
+    fun currentLiveResizeRect(): RectF? = liveResizeOverrideRect
+
+    fun closeHeroPoster() {
+        if (heroPosterOpen) setHeroPosterOpen(false)
     }
 
-    fun isExpanded(): Boolean = effectiveSizePreset() == MediaSizePreset.BIG.id
+    fun exitRuntimeResizeMode() {
+        if (runtimeResizeMode || isResizingWithArc) {
+            runtimeResizeMode = false
+            isResizingWithArc = false
+            liveResizeOverrideRect = null
+            invalidate()
+        }
+    }
+
+    private fun setHeroPosterOpen(open: Boolean) {
+        if (heroPosterOpen == open) return
+        heroPosterOpen = open
+        if (open) runtimeResizeMode = false
+        CaveArtXposedModule.refreshClockCollapseState(context)
+        val target = if (open) 100f else 0f
+        heroPosterSpring?.cancel()
+        heroPosterHolder.value = heroPosterProgress * 100f
+        heroPosterSpring = SpringAnimation(heroPosterHolder).apply {
+            minimumVisibleChange = 0.2f
+            spring = SpringForce(target).apply {
+                stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
+                dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING
+            }
+            addUpdateListener { _, value, _ ->
+                heroPosterProgress = (value / 100f).coerceIn(0f, 1.05f)
+                syncBackdropView()
+                CaveArtXposedModule.activeStage?.applySynchronizedFrame()
+                CaveArtXposedModule.activeNotifsView?.invalidate()
+                invalidate()
+            }
+            addEndListener { _, _, _, _ ->
+                heroPosterProgress = if (open) 1f else 0f
+                syncBackdropView()
+                CaveArtXposedModule.activeStage?.applySynchronizedFrame()
+                CaveArtXposedModule.activeNotifsView?.invalidate()
+                invalidate()
+            }
+            start()
+        }
+    }
 
     fun syncBackdropView() {
         backdropViewRef?.let { bv ->
@@ -175,9 +242,9 @@ class LockscreenMediaView(context: Context) : View(context) {
             bv.snapshot = snapshot
             bv.isDozingState = isDozingState
             bv.dozeAmount = dozeAmount
-            bv.expandProgress = if (isExpanded()) 1f else 0f
+            bv.expandProgress = heroPosterProgress.coerceIn(0f, 1f)
             bv.wallpaperBitmap = cachedWallpaperThumb
-            bv.visibility = if (visibility == View.VISIBLE && isExpanded()) View.VISIBLE else View.GONE
+            bv.visibility = if (visibility == View.VISIBLE && heroPosterProgress > 0.01f) View.VISIBLE else View.GONE
             bv.invalidate()
         }
     }
@@ -234,7 +301,11 @@ class LockscreenMediaView(context: Context) : View(context) {
 
     fun updateConfig(cfg: LockscreenConfig) {
         clockConfig = cfg
-        manualPresetOverride = null
+        if (LockscreenMediaKitRenderer.resolveSizePreset(cfg) != MediaSizePreset.PILL) {
+            heroPosterOpen = false
+            heroPosterProgress = 0f
+            heroPosterSpring?.cancel()
+        }
         updateVisibilityState()
         syncBackdropView()
         syncFrameLoop()
@@ -253,6 +324,9 @@ class LockscreenMediaView(context: Context) : View(context) {
             CaveArtXposedModule.isKeyguardActive(context) &&
             style != LockscreenMediaStyle.DISABLED &&
             snapshot.isActive
+        if (shouldShow && alpha < 1f && !CaveArtXposedModule.isEditModeActive && !CaveArtXposedModule.isEditorDismissing) {
+            alpha = 1f
+        }
         visibility = if (shouldShow) View.VISIBLE else View.GONE
         syncBackdropView()
         syncFrameLoop()
@@ -260,9 +334,14 @@ class LockscreenMediaView(context: Context) : View(context) {
 
     fun containsScreenPoint(sx: Float, sy: Float): Boolean {
         if (visibility != View.VISIBLE || !snapshot.isActive) return false
-        val card = if (!currentCardRect.isEmpty) currentCardRect else lastHitLayout.cardBounds
+        if (runtimeResizeMode && !lastHitLayout.resizeHandleBounds.isEmpty &&
+            lastHitLayout.resizeHandleBounds.contains(sx, sy)
+        ) {
+            return true
+        }
+        val card = liveResizeOverrideRect ?: if (!currentCardRect.isEmpty) currentCardRect else lastHitLayout.cardBounds
         if (card.isEmpty) return false
-        val pad = 6f * density
+        val pad = if (runtimeResizeMode) 18f * density else 6f * density
         return sx in (card.left - pad)..(card.right + pad) &&
             sy in (card.top - pad)..(card.bottom + pad)
     }
@@ -397,9 +476,12 @@ class LockscreenMediaView(context: Context) : View(context) {
     }
 
     override fun onDetachedFromWindow() {
+        longPressRunnable?.let { longPressHandler.removeCallbacks(it) }
+        longPressRunnable = null
         tickerRunning = false
         Choreographer.getInstance().removeFrameCallback(frameCallback)
         morphSpring?.cancel()
+        heroPosterSpring?.cancel()
         LockscreenMediaSessionController.removeListener(mediaListener)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             (colorsChangedListener as? WallpaperManager.OnColorsChangedListener)?.let { listener ->
@@ -430,7 +512,7 @@ class LockscreenMediaView(context: Context) : View(context) {
         val sh = CaveArtXposedModule.screenH
         val zoom = CaveArtXposedModule.activeClock?.telemetryZoom ?: LockscreenLayoutSpec.DEFAULT_WALLPAPER_ZOOM
 
-        val rectToDraw = if (!currentCardRect.isEmpty) {
+        val rectToDraw = liveResizeOverrideRect ?: if (!currentCardRect.isEmpty) {
             currentCardRect
         } else {
             LockscreenMediaKitRenderer.computeDefaultMediaCardRect(
@@ -466,8 +548,9 @@ class LockscreenMediaView(context: Context) : View(context) {
             isNightMode = NotificationKitRenderer.isSystemNightMode(context),
             alphaScale = (1f - dozeAmount * 2f).coerceIn(0f, 1f),
             pressedKind = pressedKind,
-            showResizeOverlay = false,
-            drawBackdrop = false
+            showResizeOverlay = runtimeResizeMode && !isHeroPosterOpen(),
+            drawBackdrop = false,
+            isHeroPoster = heroPosterProgress > 0.28f
         )
 
         canvas.restore()
@@ -479,23 +562,77 @@ class LockscreenMediaView(context: Context) : View(context) {
         val sx = ev.x + screenPos[0].toFloat()
         val sy = ev.y + screenPos[1].toFloat()
 
+        fun cancelLongPress() {
+            longPressRunnable?.let { longPressHandler.removeCallbacks(it) }
+            longPressRunnable = null
+        }
+
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                cancelLongPress()
                 downX = sx
                 downY = sy
                 val hit = lastHitLayout.targets.firstOrNull { it.bounds.contains(sx, sy) }
                 downTargetKind = hit?.kind
                 pressedKind = hit?.kind
-                if (hit?.kind == MediaHitKind.SEEKBAR && snapshot.durationMs > 0L) {
+                if (runtimeResizeMode && hit?.kind == MediaHitKind.RESIZE_HANDLE) {
+                    isResizingWithArc = true
+                    resizeStartP = activePreset.id.toFloat()
+                    lastSnappedPresetId = activePreset.id
+                    val card = if (!currentCardRect.isEmpty) currentCardRect else lastHitLayout.cardBounds
+                    resizeAnchorCx = if (!card.isEmpty) card.centerX() else CaveArtXposedModule.screenW * 0.5f
+                    resizeAnchorBottom = if (!card.isEmpty) card.bottom else CaveArtXposedModule.screenH * 0.72f
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                } else if (hit?.kind == MediaHitKind.SEEKBAR && snapshot.durationMs > 0L) {
                     isScrubbingSeekbar = true
                     updateScrubFromX(sx)
                     parent?.requestDisallowInterceptTouchEvent(true)
                     performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                } else if (!isHeroPosterOpen() && hit != null && !runtimeResizeMode) {
+                    val r = Runnable {
+                        longPressRunnable = null
+                        runtimeResizeMode = true
+                        downTargetKind = null
+                        pressedKind = null
+                        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        invalidate()
+                    }
+                    longPressRunnable = r
+                    longPressHandler.postDelayed(r, 380L)
                 }
                 invalidate()
-                return hit != null
+                return hit != null || runtimeResizeMode
             }
             MotionEvent.ACTION_MOVE -> {
+                if (isResizingWithArc) {
+                    val stepPx = 92f * density
+                    val deltaSteps = ((sx - downX) * 0.65f + (sy - downY) * 0.85f) / stepPx
+                    val liveP = (resizeStartP + deltaSteps).coerceIn(0f, 2f)
+                    val nextPreset = when {
+                        liveP < 0.50f -> MediaSizePreset.PILL
+                        liveP <= 1.50f -> MediaSizePreset.MEDIUM
+                        else -> MediaSizePreset.BIG
+                    }
+                    if (nextPreset.id != lastSnappedPresetId) {
+                        lastSnappedPresetId = nextPreset.id
+                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        applyRuntimePresetChange(nextPreset, persist = false)
+                    }
+                    liveResizeOverrideRect = LockscreenMediaKitRenderer.computeLiveResizedMediaRect(
+                        liveProgress = liveP,
+                        anchorCenterX = resizeAnchorCx,
+                        anchorBottomY = resizeAnchorBottom,
+                        scale = clockConfig.lockscreenMediaScale,
+                        screenW = CaveArtXposedModule.screenW,
+                        screenH = CaveArtXposedModule.screenH,
+                        density = density,
+                        udfpsY = CaveArtXposedModule.cachedUdfpsY,
+                        udfpsRadius = CaveArtXposedModule.cachedUdfpsRadius
+                    )
+                    CaveArtXposedModule.refreshClockCollapseState(context)
+                    invalidate()
+                    return true
+                }
                 if (isScrubbingSeekbar) {
                     updateScrubFromX(sx)
                     invalidate()
@@ -504,27 +641,51 @@ class LockscreenMediaView(context: Context) : View(context) {
                 val dx = abs(sx - downX)
                 val dy = abs(sy - downY)
                 if (dx > touchSlop || dy > touchSlop) {
+                    cancelLongPress()
                     if (pressedKind != null) {
                         pressedKind = null
                         invalidate()
                     }
                     if (dy > touchSlop * 2f && dy > dx * 1.4f) {
                         val deltaY = sy - downY
-                        if (deltaY > 36f * density) {
-                            stepSizeDown()
-                            downTargetKind = null
-                            return true
-                        } else if (deltaY < -36f * density) {
-                            stepSizeUp()
-                            downTargetKind = null
-                            return true
+                        if (activePreset == MediaSizePreset.PILL) {
+                            if (deltaY < -36f * density && !isHeroPosterOpen()) {
+                                setHeroPosterOpen(true)
+                                downTargetKind = null
+                                return true
+                            } else if (deltaY > 36f * density && isHeroPosterOpen()) {
+                                setHeroPosterOpen(false)
+                                downTargetKind = null
+                                return true
+                            }
+                        } else {
+                            if (deltaY > 36f * density) {
+                                stepSizeDown()
+                                downTargetKind = null
+                                return true
+                            } else if (deltaY < -36f * density) {
+                                stepSizeUp()
+                                downTargetKind = null
+                                return true
+                            }
                         }
                     }
                 }
                 return true
             }
             MotionEvent.ACTION_UP -> {
+                cancelLongPress()
                 parent?.requestDisallowInterceptTouchEvent(false)
+                if (isResizingWithArc) {
+                    isResizingWithArc = false
+                    liveResizeOverrideRect = null
+                    pressedKind = null
+                    performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                    applyRuntimePresetChange(activePreset, persist = true)
+                    CaveArtXposedModule.refreshClockCollapseState(context)
+                    invalidate()
+                    return true
+                }
                 if (isScrubbingSeekbar) {
                     val targetMs = scrubPosMs
                     isScrubbingSeekbar = false
@@ -545,13 +706,22 @@ class LockscreenMediaView(context: Context) : View(context) {
 
                 val dx = abs(sx - downX)
                 val dy = abs(sy - downY)
-                if (dx < touchSlop && dy < touchSlop && wasKind != null) {
-                    handleMediaTap(wasKind)
+                if (dx < touchSlop && dy < touchSlop) {
+                    if (wasKind != null) {
+                        handleMediaTap(wasKind)
+                    } else if (runtimeResizeMode) {
+                        exitRuntimeResizeMode()
+                    }
                 }
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
+                cancelLongPress()
                 parent?.requestDisallowInterceptTouchEvent(false)
+                if (isResizingWithArc) {
+                    isResizingWithArc = false
+                    liveResizeOverrideRect = null
+                }
                 isScrubbingSeekbar = false
                 scrubPosMs = null
                 downTargetKind = null
@@ -563,26 +733,52 @@ class LockscreenMediaView(context: Context) : View(context) {
         return super.onTouchEvent(ev)
     }
 
+    private fun applyRuntimePresetChange(next: MediaSizePreset, persist: Boolean) {
+        val nextCfg = clockConfig.copy(
+            lockscreenMediaStyle = LockscreenMediaStyle.DYNAMIC_ISLAND.id,
+            lockscreenMediaSizePreset = next.id,
+            lockscreenMediaExpandedOnStart = false,
+            lockscreenMediaY = -1f
+        )
+        clockConfig = nextCfg
+        activePreset = next
+        CaveArtXposedModule.activeClock?.clockConfig = nextCfg
+        CaveArtXposedModule.refreshClockCollapseState(context)
+        CaveArtXposedModule.activeStage?.applySynchronizedFrame()
+        if (persist) {
+            Thread {
+                try {
+                    context.contentResolver.call(
+                        Uri.parse("content://com.android.CaveArt.settings"),
+                        "saveClockKitConfig",
+                        null,
+                        android.os.Bundle().apply {
+                            putString("clockkit_config", LockscreenConfigStore.toJson(nextCfg))
+                        }
+                    )
+                } catch (_: Throwable) {}
+            }.start()
+        }
+    }
+
     private fun stepSizeUp() {
         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-        val cur = manualPresetOverride ?: activePreset
-        manualPresetOverride = when (cur) {
+        val next = when (activePreset) {
             MediaSizePreset.PILL -> MediaSizePreset.MEDIUM
             MediaSizePreset.MEDIUM -> MediaSizePreset.BIG
             MediaSizePreset.BIG -> MediaSizePreset.BIG
         }
-        CaveArtXposedModule.activeStage?.applySynchronizedFrame()
+        if (next != activePreset) applyRuntimePresetChange(next, persist = true)
     }
 
     private fun stepSizeDown() {
         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-        val cur = manualPresetOverride ?: activePreset
-        manualPresetOverride = when (cur) {
+        val next = when (activePreset) {
             MediaSizePreset.BIG -> MediaSizePreset.MEDIUM
             MediaSizePreset.MEDIUM -> MediaSizePreset.PILL
             MediaSizePreset.PILL -> MediaSizePreset.PILL
         }
-        CaveArtXposedModule.activeStage?.applySynchronizedFrame()
+        if (next != activePreset) applyRuntimePresetChange(next, persist = true)
     }
 
     private fun updateScrubFromX(sx: Float) {
@@ -596,21 +792,16 @@ class LockscreenMediaView(context: Context) : View(context) {
         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
         when (kind) {
             MediaHitKind.PILL_BODY -> {
-                manualPresetOverride = if (CaveArtNotifSystemBridge.activeGroups.isNotEmpty()) {
-                    MediaSizePreset.MEDIUM
-                } else {
-                    MediaSizePreset.BIG
+                if (activePreset == MediaSizePreset.PILL) {
+                    setHeroPosterOpen(true)
                 }
-                CaveArtXposedModule.activeStage?.applySynchronizedFrame()
             }
             MediaHitKind.ARTWORK_CARD -> {
-                val cur = manualPresetOverride ?: activePreset
-                manualPresetOverride = when (cur) {
-                    MediaSizePreset.BIG -> MediaSizePreset.PILL
-                    MediaSizePreset.MEDIUM -> if (CaveArtNotifSystemBridge.activeGroups.isEmpty()) MediaSizePreset.BIG else MediaSizePreset.PILL
-                    MediaSizePreset.PILL -> MediaSizePreset.MEDIUM
+                if (isHeroPosterOpen()) {
+                    setHeroPosterOpen(false)
+                } else if (snapshot.sessionActivity != null) {
+                    CaveArtNotifSystemBridge.launchPendingIntent(context, snapshot.sessionActivity)
                 }
-                CaveArtXposedModule.activeStage?.applySynchronizedFrame()
             }
             MediaHitKind.PLAY_PAUSE -> LockscreenMediaSessionController.togglePlayPause(context)
             MediaHitKind.NEXT -> LockscreenMediaSessionController.skipToNext()

@@ -511,6 +511,17 @@ fun CompactNotifOptionsStrip(
             currentStyle == NotificationStyle.CAPSULE_PILLS ||
             currentStyle == NotificationStyle.FLUID_STEPPED
         ) {
+            item("notif_pill_mode") {
+                FilterChip(
+                    selected = config.notificationPillMode,
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        onConfigChange(config.copy(notificationPillMode = !config.notificationPillMode))
+                    },
+                    label = { Text("Pill Mode", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                    shape = CircleShape
+                )
+            }
             item("notif_avatars") {
                 FilterChip(
                     selected = config.notificationShowAvatars,
@@ -903,93 +914,6 @@ fun SlimRulerSlider(
                         accent = accentColor.toArgb(),
                         normalTickColor = normalTickColor.toArgb(),
                         majorTickColor = majorTickColor.toArgb()
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun CompactMediaSelectorStrip(
-    config: LockscreenConfig,
-    onConfigChange: (LockscreenConfig) -> Unit
-) {
-    val view = LocalView.current
-    val isOff = config.lockscreenMediaStyle == LockscreenMediaStyle.DISABLED.id
-    val curPreset = LockscreenMediaKitRenderer.resolveSizePreset(config)
-    val hasCustomTransform = config.lockscreenMediaX != 0f ||
-        config.lockscreenMediaY >= 0f ||
-        abs(config.lockscreenMediaScale - 1.0f) > 0.02f
-
-    LazyRow(
-        modifier = Modifier.fillMaxSize(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        item(key = "media_off") {
-            FilterChip(
-                selected = isOff,
-                onClick = {
-                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                    onConfigChange(config.copy(lockscreenMediaStyle = LockscreenMediaStyle.DISABLED.id))
-                },
-                label = { Text("Off", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
-                shape = CircleShape
-            )
-        }
-        items(MediaSizePreset.values(), key = { "preset_${it.id}" }) { preset ->
-            FilterChip(
-                selected = !isOff && curPreset == preset,
-                onClick = {
-                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                    val nextStyle = if (preset == MediaSizePreset.BIG) {
-                        LockscreenMediaStyle.HERO_POSTER.id
-                    } else {
-                        LockscreenMediaStyle.DYNAMIC_ISLAND.id
-                    }
-                    onConfigChange(
-                        config.copy(
-                            lockscreenMediaStyle = nextStyle,
-                            lockscreenMediaSizePreset = preset.id,
-                            lockscreenMediaExpandedOnStart = (preset == MediaSizePreset.BIG)
-                        )
-                    )
-                },
-                label = { Text(preset.label, fontSize = 12.sp, fontWeight = FontWeight.Bold) },
-                shape = CircleShape
-            )
-        }
-        if (!isOff) {
-            item(key = "media_waveform") {
-                FilterChip(
-                    selected = config.lockscreenMediaShowWaveform,
-                    onClick = {
-                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                        onConfigChange(
-                            config.copy(lockscreenMediaShowWaveform = !config.lockscreenMediaShowWaveform)
-                        )
-                    },
-                    label = { Text("Waveform", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
-                    shape = CircleShape
-                )
-            }
-            if (hasCustomTransform) {
-                item(key = "media_reset_pos") {
-                    FilterChip(
-                        selected = false,
-                        onClick = {
-                            view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                            onConfigChange(
-                                config.copy(
-                                    lockscreenMediaX = 0f,
-                                    lockscreenMediaY = -1f,
-                                    lockscreenMediaScale = 1.0f
-                                )
-                            )
-                        },
-                        label = { Text("Reset Pos", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
-                        shape = CircleShape
                     )
                 }
             }

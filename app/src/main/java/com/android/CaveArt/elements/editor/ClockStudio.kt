@@ -21,7 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.outlined.*
-import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -70,6 +70,7 @@ fun ClockStudio(
     var showDateCustomizeSheet by remember { mutableStateOf(false) }
     var isEditingNotifications by remember { mutableStateOf(false) }
     var showNotificationPreview by remember { mutableStateOf(false) }
+    var isMediaSelected by remember { mutableStateOf(false) }
     var isStyleBrowseMode by remember { mutableStateOf(true) }
     var showLayersSheet by remember { mutableStateOf(false) }
     var showApplyOptions by remember { mutableStateOf(false) }
@@ -311,23 +312,7 @@ fun ClockStudio(
                         )
                     )
                 }
-                add(
-                    LayerAction(
-                        id = "clock_media_player",
-                        label = "Media Player",
-                        icon = Icons.Outlined.MusicNote,
-                        toolType = ContextualToolType.CHOICE,
-                        clockControl = ClockControl.Choice(
-                            id = "clock_media_player",
-                            label = "Media Player",
-                            icon = ClockIcon.OPTIONS,
-                            options = LockscreenMediaStyle.values().map {
-                                ClockControl.ChoiceOption(it.id.toString(), it.label)
-                            },
-                            defaultKey = LockscreenMediaStyle.DYNAMIC_ISLAND.id.toString()
-                        )
-                    )
-                )
+
             }
             ActiveLayerTab.SUBJECT -> listOf(
                 LayerAction(
@@ -568,7 +553,6 @@ fun ClockStudio(
                             val slotKey: Any = when {
                                 !isEditingNotifications && isStyleBrowseMode -> "STYLE_FAST_SCROLL"
                                 activeAction.id == "notif_options" -> "NOTIF_OPTIONS"
-                                activeAction.id == "clock_media_player" -> "MEDIA_PLAYER"
                                 activeAction.toolType == ContextualToolType.CHOICE -> "CHOICE_${activeAction.id}"
                                 else -> activeAction.toolType
                             }
@@ -600,11 +584,7 @@ fun ClockStudio(
                                         config = state.lockscreenConfig,
                                         onConfigChange = { next -> state.updateConfig { next } }
                                     )
-                                } else if (key == "MEDIA_PLAYER") {
-                                    CompactMediaSelectorStrip(
-                                        config = state.lockscreenConfig,
-                                        onConfigChange = { next -> state.updateConfig { next } }
-                                    )
+
                                 } else {
                                     val resolvedTool = if (key is String && key.startsWith("CHOICE_")) {
                                         ContextualToolType.CHOICE
@@ -742,11 +722,13 @@ fun ClockStudio(
                             showStyleItem = !isEditingNotifications && activeLayerTab == ActiveLayerTab.CLOCK,
                             onStyleSelected = {
                                 isEditingNotifications = false
+                                isMediaSelected = false
                                 activeLayerTab = ActiveLayerTab.CLOCK
                                 isStyleBrowseMode = true
                             },
                             onActionSelected = { idx ->
                                 isStyleBrowseMode = false
+                                isMediaSelected = false
                                 activeActionIndex = idx
                             }
                         )
@@ -820,19 +802,27 @@ fun ClockStudio(
                                 atGlanceRefreshTick = atGlanceRefreshTick,
                                 showNotificationPreview = showNotificationPreview,
                                 isEditingNotifications = isEditingNotifications,
-                                isClockSelected = !isEditingNotifications && activeLayerTab == ActiveLayerTab.CLOCK && activeAction.id != "clock_media_player",
-                                isMediaSelected = !isEditingNotifications && !isStyleBrowseMode && activeAction.id == "clock_media_player",
+                                isClockSelected = !isEditingNotifications && !isMediaSelected && activeLayerTab == ActiveLayerTab.CLOCK,
+                                isMediaSelected = !isEditingNotifications && !isStyleBrowseMode && isMediaSelected,
                                 onDateClick = {
                                     isEditingNotifications = false
+                                    isMediaSelected = false
                                     showDateCustomizeSheet = true
                                 },
                                 onClockClick = {
                                     isEditingNotifications = false
+                                    isMediaSelected = false
                                     activeLayerTab = ActiveLayerTab.CLOCK
                                 },
                                 onNotificationsClick = {
                                     isEditingNotifications = true
+                                    isMediaSelected = false
                                     isStyleBrowseMode = false
+                                },
+                                onMediaClick = {
+                                    isEditingNotifications = false
+                                    isStyleBrowseMode = false
+                                    isMediaSelected = true
                                 }
                             )
                         }
@@ -868,10 +858,36 @@ fun ClockStudio(
                                 PreviewCornerIconPill(
                                     icon = if (showNotificationPreview) Icons.Rounded.NotificationsActive else Icons.Outlined.Notifications,
                                     isActive = showNotificationPreview,
+                                    contentDescription = "Preview Notifications",
                                     onClick = {
                                         view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                                         showNotificationPreview = !showNotificationPreview
                                         if (!showNotificationPreview) isEditingNotifications = false
+                                        if (showNotificationPreview) isMediaSelected = false
+                                    }
+                                )
+                                val isMediaEnabled = state.lockscreenConfig.lockscreenMediaStyle != LockscreenMediaStyle.DISABLED.id
+                                PreviewCornerIconPill(
+                                    icon = if (isMediaEnabled) Icons.Rounded.MusicNote else Icons.Outlined.MusicNote,
+                                    isActive = isMediaEnabled,
+                                    contentDescription = "Toggle Media Player",
+                                    onClick = {
+                                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                        val nextEnabled = !isMediaEnabled
+                                        state.updateConfig { cur ->
+                                            cur.copy(
+                                                lockscreenMediaStyle = if (nextEnabled) {
+                                                    LockscreenMediaStyle.DYNAMIC_ISLAND.id
+                                                } else {
+                                                    LockscreenMediaStyle.DISABLED.id
+                                                }
+                                            )
+                                        }
+                                        isMediaSelected = nextEnabled
+                                        if (nextEnabled) {
+                                            isEditingNotifications = false
+                                            isStyleBrowseMode = false
+                                        }
                                     }
                                 )
                             }
@@ -1044,6 +1060,7 @@ private fun PreviewCornerPill(
 private fun PreviewCornerIconPill(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     isActive: Boolean,
+    contentDescription: String = "Preview Notifications",
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1059,7 +1076,7 @@ private fun PreviewCornerIconPill(
         Box(contentAlignment = Alignment.Center) {
             Icon(
                 imageVector = icon,
-                contentDescription = "Preview Notifications",
+                contentDescription = contentDescription,
                 tint = if (isActive) MaterialTheme.colorScheme.onPrimary else Color.White,
                 modifier = Modifier.size(16.dp)
             )

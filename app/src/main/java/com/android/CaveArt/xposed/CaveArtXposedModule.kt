@@ -764,14 +764,30 @@ class CaveArtXposedModule : XposedModule() {
 
         fun revealNotificationsAfterDismiss() {
             isEditorDismissing = false
-            val notifs = activeNotifsView ?: return
-            notifs.animate().cancel()
-            notifs.updateVisibilityState()
-            if (notifs.visibility == View.VISIBLE) {
-                notifs.alpha = 0f
-                notifs.animate().alpha(1f).setDuration(140L).start()
+            activeNotifsView?.let { notifs ->
+                notifs.animate().cancel()
+                notifs.updateVisibilityState()
+                if (notifs.visibility == View.VISIBLE) {
+                    notifs.alpha = 0f
+                    notifs.animate().alpha(1f).setDuration(140L).start()
+                } else {
+                    notifs.alpha = 1f
+                }
+                notifs.invalidate()
             }
-            notifs.invalidate()
+            activeMediaView?.let { media ->
+                media.animate().cancel()
+                media.updateVisibilityState()
+                if (media.visibility == View.VISIBLE) {
+                    media.alpha = 0f
+                    media.animate().alpha(1f).setDuration(140L).start()
+                } else {
+                    media.alpha = 1f
+                }
+                media.syncBackdropView()
+                media.invalidate()
+            }
+            activeStage?.applySynchronizedFrame()
         }
 
         fun setEditMode(active: Boolean) {
@@ -809,6 +825,8 @@ class CaveArtXposedModule : XposedModule() {
                         child.animate().alpha(1f).setDuration(180L).start()
                         notifs?.animate()?.cancel()
                         notifs?.updateVisibilityState()
+                        media?.animate()?.cancel()
+                        media?.updateVisibilityState()
                         if (!isEditorDismissing) {
                             notifs?.animate()?.alpha(1f)?.setDuration(180L)?.start()
                             media?.animate()?.alpha(1f)?.setDuration(180L)?.start()
@@ -1194,6 +1212,13 @@ class CaveArtXposedModule : XposedModule() {
                             pokeNotifUserActivity(ctx, force = true)
                             dispatchMotionToMedia(windowView, mediaView, ev)
                             return@intercept true
+                        } else if (mediaView != null) {
+                            if (mediaView.isHeroPosterOpen()) {
+                                mediaView.closeHeroPoster()
+                            }
+                            if (mediaView.isRuntimeResizeActive()) {
+                                mediaView.exitRuntimeResizeMode()
+                            }
                         }
 
                         val hitNotif = !nearUdfps &&
@@ -1965,12 +1990,18 @@ class CaveArtXposedModule : XposedModule() {
                                 CaveArtNotifSystemBridge.notifPipelineObj != null
 
                             val isAmbient = isDozing || (activeNotifsView?.dozeAmount ?: 0f) >= 0.30f
-                            val hasNotifications = !isEditModeActive && !isAmbient && if (bridgeConnected) {
-                                shouldCollapseClockForNotifications(context, CaveArtNotifSystemBridge.activeGroups) || mediaVisible
+                            val hasNotifications = if (!isEditModeActive && !isAmbient && bridgeConnected && notifStyle != NotificationStyle.STOCK && activeStage != null) {
+                                refreshClockCollapseState(context)
+                                isShiftedForNotifications || mediaVisible
                             } else {
-                                (largeVis == 8 || largeVis == 4) && notifStyle.collapsesClockWhenNotifsPresent
+                                val next = !isEditModeActive && !isAmbient && if (bridgeConnected) {
+                                    shouldCollapseClockForNotifications(context, CaveArtNotifSystemBridge.activeGroups) || mediaVisible
+                                } else {
+                                    (largeVis == 8 || largeVis == 4) && notifStyle.collapsesClockWhenNotifsPresent
+                                }
+                                updateNotificationShift(context, next)
+                                next
                             }
-                            updateNotificationShift(context, hasNotifications)
 
                             if (largeId != 0) { setVisibility.invoke(cs, largeId, 8); setAlpha?.invoke(cs, largeId, 0f) }
                             if (smallId != 0) { setVisibility.invoke(cs, smallId, 8); setAlpha?.invoke(cs, smallId, 0f) }
@@ -2190,7 +2221,10 @@ class UnifiedLockscreenStage(context: Context) : android.widget.FrameLayout(cont
             collisionMap = clockView.collisionMap,
             isEditMode = CaveArtXposedModule.isEditModeActive,
             isAmbient = isAmbient,
-            actualIdleClockBounds = if (collapseProgress <= 0.001f && !clockView.lastRenderedBounds.isEmpty) clockView.lastRenderedBounds else null
+            actualIdleClockBounds = if (collapseProgress <= 0.001f && !clockView.lastRenderedBounds.isEmpty) clockView.lastRenderedBounds else null,
+            mediaSnapshot = mediaView.snapshot,
+            mediaExpandProgress = mediaView.heroPosterExpandProgress(),
+            mediaOverrideRect = mediaView.currentLiveResizeRect()
         ).shouldCollapseClock
     }
 
@@ -2221,14 +2255,15 @@ class UnifiedLockscreenStage(context: Context) : android.widget.FrameLayout(cont
             isAmbient = isAmbient,
             actualIdleClockBounds = if (collapseProgress <= 0.001f && !clockView.lastRenderedBounds.isEmpty) clockView.lastRenderedBounds else null,
             mediaSnapshot = mediaView.snapshot,
-            mediaExpandProgress = if (mediaView.isExpanded()) 1f else 0f
+            mediaExpandProgress = mediaView.heroPosterExpandProgress(),
+            mediaOverrideRect = mediaView.currentLiveResizeRect()
         ).targetCollapseProgress
-        val mediaTarget = if (mediaView.isExpanded()) 1f else 0f
+        val mediaTarget = mediaView.heroPosterExpandProgress()
         return max(notifTarget, mediaTarget)
     }
 
     fun setCollapsedForNotifications(collapsed: Boolean, immediate: Boolean = false) {
-        val mediaTargetN = if (mediaView.isExpanded()) 1f else 0f
+        val mediaTargetN = mediaView.heroPosterExpandProgress()
         val notifTarget = if (collapsed) solveTargetCollapseProgress(notifsView.groups).coerceAtLeast(0.01f) else 0f
         val mediaTarget = mediaTargetN
         setTargetCollapseProgress(maxOf(notifTarget, mediaTarget), immediate)
@@ -2307,7 +2342,8 @@ class UnifiedLockscreenStage(context: Context) : android.widget.FrameLayout(cont
             actualIdleClockBounds = if (collapseProgress <= 0.001f && !clockView.lastRenderedBounds.isEmpty) clockView.lastRenderedBounds else null,
             
             mediaSnapshot = mediaView.snapshot,
-            mediaExpandProgress = if (mediaView.isExpanded()) 1f else 0f
+            mediaExpandProgress = mediaView.heroPosterExpandProgress(),
+            mediaOverrideRect = mediaView.currentLiveResizeRect()
         )
         currentLayout = resolved
 

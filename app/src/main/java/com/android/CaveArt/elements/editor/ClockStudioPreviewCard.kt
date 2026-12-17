@@ -24,6 +24,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -70,7 +71,8 @@ fun ClockStudioPreviewCard(
     isMediaSelected: Boolean = false,
     onDateClick: () -> Unit,
     onClockClick: () -> Unit,
-    onNotificationsClick: () -> Unit = {}
+    onNotificationsClick: () -> Unit = {},
+    onMediaClick: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -143,8 +145,21 @@ fun ClockStudioPreviewCard(
     var previewMediaFav by remember { mutableStateOf(true) }
     var previewMediaScrubMs by remember { mutableStateOf<Long?>(null) }
     val effPreviewMediaPreset = LockscreenMediaKitRenderer.resolveSizePreset(state.lockscreenConfig)
-    val previewMediaExpanded = (effPreviewMediaPreset == MediaSizePreset.BIG)
-    val animatedMediaExpand = if (mediaStyle != LockscreenMediaStyle.DISABLED && previewMediaExpanded) 1f else 0f
+    var isHeroPosterOpen by remember(mediaStyle, effPreviewMediaPreset) { mutableStateOf(false) }
+    val animatedMediaExpand by animateFloatAsState(
+        targetValue = if (mediaStyle != LockscreenMediaStyle.DISABLED && effPreviewMediaPreset == MediaSizePreset.PILL && isHeroPosterOpen) 1f else 0f,
+        animationSpec = spring(
+            dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING,
+            stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
+        ),
+        label = "previewHeroPosterExpand"
+    )
+    var mediaResizeOverrideRect by remember { mutableStateOf<RectF?>(null) }
+    val animMediaL = remember { Animatable(0f) }
+    val animMediaT = remember { Animatable(0f) }
+    val animMediaR = remember { Animatable(0f) }
+    val animMediaB = remember { Animatable(0f) }
+    var hasAnimatedMediaRect by remember { mutableStateOf(false) }
     val previewMediaSnapshot = remember(mediaStyle, sampleTrackIdx, previewMediaPlaying, previewMediaFav) {
         if (mediaStyle == LockscreenMediaStyle.DISABLED) null
         else NotificationKitSampleProvider.getMediaSamples(sampleTrackIdx).copy(
@@ -178,7 +193,10 @@ fun ClockStudioPreviewCard(
         customTypeface,
         collisionMapArray,
         state.udfpsY.floatValue,
-        state.udfpsRadius.floatValue
+        state.udfpsRadius.floatValue,
+        previewMediaSnapshot,
+        animatedMediaExpand,
+        mediaResizeOverrideRect
     ) {
         LockscreenLayoutSolver.solve(
             context = context,
@@ -200,8 +218,50 @@ fun ClockStudioPreviewCard(
             collisionMap = collisionMapArray,
             isPreviewMode = true,
             mediaSnapshot = previewMediaSnapshot,
-            mediaExpandProgress = animatedMediaExpand
+            mediaExpandProgress = animatedMediaExpand,
+            mediaOverrideRect = mediaResizeOverrideRect
         )
+    }
+    LaunchedEffect(solvedPreviewLayout.effectivePillMode) {
+        if (!solvedPreviewLayout.effectivePillMode) {
+            previewPeekGroupId = null
+            previewClosingPeekGroupId = null
+        } else {
+            previewExpandedGroupId = null
+            previewCollapsingGroupId = null
+        }
+    }
+    val solvedMediaRect = solvedPreviewLayout.mediaRect
+    LaunchedEffect(
+        solvedMediaRect.left,
+        solvedMediaRect.top,
+        solvedMediaRect.right,
+        solvedMediaRect.bottom,
+        mediaResizeOverrideRect,
+        isDraggingMedia,
+        isResizingMedia
+    ) {
+        val snapTarget = mediaResizeOverrideRect ?: solvedMediaRect
+        if (solvedMediaRect.isEmpty && mediaResizeOverrideRect == null) {
+            hasAnimatedMediaRect = false
+        } else if (!hasAnimatedMediaRect || isDraggingMedia || isResizingMedia || mediaResizeOverrideRect != null) {
+            animMediaL.snapTo(snapTarget.left)
+            animMediaT.snapTo(snapTarget.top)
+            animMediaR.snapTo(snapTarget.right)
+            animMediaB.snapTo(snapTarget.bottom)
+            hasAnimatedMediaRect = true
+        } else {
+            val spec = spring<Float>(
+                dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING,
+                stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
+            )
+            kotlinx.coroutines.coroutineScope {
+                launch { animMediaL.animateTo(solvedMediaRect.left, spec) }
+                launch { animMediaT.animateTo(solvedMediaRect.top, spec) }
+                launch { animMediaR.animateTo(solvedMediaRect.right, spec) }
+                launch { animMediaB.animateTo(solvedMediaRect.bottom, spec) }
+            }
+        }
     }
     val targetNotifProgress = if (mediaStyle != LockscreenMediaStyle.DISABLED || (showNotificationPreview && !previewNotifGroups.isNullOrEmpty())) {
         solvedPreviewLayout.targetCollapseProgress
@@ -391,6 +451,12 @@ fun ClockStudioPreviewCard(
             var rawMediaX = state.lockscreenConfig.lockscreenMediaX
             var rawMediaY = state.lockscreenConfig.lockscreenMediaY
             var rawMediaScale = state.lockscreenConfig.lockscreenMediaScale
+            var resizeStartP = 0f
+            var resizeTotalDx = 0f
+            var resizeTotalDy = 0f
+            var resizeAnchorCx = realW * 0.5f
+            var resizeAnchorBottom = realH * 0.7f
+            var lastSnappedPresetId = -1
 
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = true)
@@ -474,6 +540,21 @@ fun ClockStudioPreviewCard(
                     (realH * 0.56f) / densityVal
                 }
                 rawMediaScale = cfgAtDown.lockscreenMediaScale
+                val curPresetAtDown = LockscreenMediaKitRenderer.resolveSizePreset(cfgAtDown)
+                resizeStartP = curPresetAtDown.id.toFloat()
+                lastSnappedPresetId = curPresetAtDown.id
+                resizeTotalDx = 0f
+                resizeTotalDy = 0f
+                if (!mediaCardBoundsAtDown.isEmpty) {
+                    resizeAnchorCx = mediaCardBoundsAtDown.centerX()
+                    resizeAnchorBottom = mediaCardBoundsAtDown.bottom
+                } else {
+                    resizeAnchorCx = realW * 0.5f
+                    resizeAnchorBottom = realH * 0.72f
+                }
+                if (activeDrag == "MEDIA" && !isMediaSelected) {
+                    onMediaClick()
+                }
                 rawNotifX = cfgAtDown.notificationX
                 rawNotifY = if (cfgAtDown.notificationY >= 0f) {
                     cfgAtDown.notificationY
@@ -501,9 +582,40 @@ fun ClockStudioPreviewCard(
                         if (activeDrag == "MEDIA") {
                             if (mediaHitAtDown?.kind == MediaHitKind.RESIZE_HANDLE) {
                                 isResizingMedia = true
-                                val scaleDelta = ((deltaNativeDpX + deltaNativeDpY) / 180f)
-                                rawMediaScale = (rawMediaScale + scaleDelta).coerceIn(0.75f, 1.30f)
-                                state.updateConfig { it.copy(lockscreenMediaScale = rawMediaScale) }
+                                resizeTotalDx += pan.x / previewScale
+                                resizeTotalDy += pan.y / previewScale
+                                val stepPx = 92f * densityVal
+                                val deltaSteps = (resizeTotalDx * 0.65f + resizeTotalDy * 0.85f) / stepPx
+                                val liveP = (resizeStartP + deltaSteps).coerceIn(0f, 2f)
+                                val nextPreset = when {
+                                    liveP < 0.50f -> MediaSizePreset.PILL
+                                    liveP <= 1.50f -> MediaSizePreset.MEDIUM
+                                    else -> MediaSizePreset.BIG
+                                }
+                                if (nextPreset.id != lastSnappedPresetId) {
+                                    lastSnappedPresetId = nextPreset.id
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    isHeroPosterOpen = false
+                                    state.updateConfig {
+                                        it.copy(
+                                            lockscreenMediaStyle = LockscreenMediaStyle.DYNAMIC_ISLAND.id,
+                                            lockscreenMediaSizePreset = nextPreset.id,
+                                            lockscreenMediaExpandedOnStart = false,
+                                            lockscreenMediaY = -1f
+                                        )
+                                    }
+                                }
+                                mediaResizeOverrideRect = LockscreenMediaKitRenderer.computeLiveResizedMediaRect(
+                                    liveProgress = liveP,
+                                    anchorCenterX = resizeAnchorCx,
+                                    anchorBottomY = resizeAnchorBottom,
+                                    scale = curCfg.lockscreenMediaScale,
+                                    screenW = realW,
+                                    screenH = realH,
+                                    density = densityVal,
+                                    udfpsY = state.udfpsY.floatValue,
+                                    udfpsRadius = state.udfpsRadius.floatValue
+                                )
                             } else if (abs(zoom - 1f) > 0.005f) {
                                 rawMediaScale = (rawMediaScale * zoom).coerceIn(0.75f, 1.30f)
                                 state.updateConfig { it.copy(lockscreenMediaScale = rawMediaScale) }
@@ -541,8 +653,9 @@ fun ClockStudioPreviewCard(
                             rawNotifY += deltaNativeDpY
 
                             val curStyleEnum = NotificationStyle.fromId(curCfg.notificationStyle)
-                            val isPeekStyle = curStyleEnum == NotificationStyle.ICONS_ONLY ||
-                                curStyleEnum == NotificationStyle.FROSTED_PILL
+                            val hasBigMediaNow = LockscreenMediaStyle.fromId(curCfg.lockscreenMediaStyle) != LockscreenMediaStyle.DISABLED &&
+                                LockscreenMediaKitRenderer.resolveSizePreset(curCfg) == MediaSizePreset.BIG
+                            val isPeekStyle = NotificationKitRenderer.isPillModeActive(curCfg, hasActiveBigMedia = hasBigMediaNow)
                             val groupsNow = latestNotifGroups
                             val maxNotifShiftDp = if (curStyleEnum == NotificationStyle.CAPSULE_PILLS) {
                                 ((realW / densityVal) - 2f * LockscreenLayoutSpec.SIDE_SAFE_MARGIN_DP) * 0.45f
@@ -706,32 +819,27 @@ fun ClockStudioPreviewCard(
                 } while (event.changes.any { it.pressed })
 
                 previewMediaScrubMs = null
+                if (isResizingMedia) {
+                    mediaResizeOverrideRect = null
+                    view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                }
                 if (!dragged && (System.currentTimeMillis() - timeStart) < 300L) {
                     view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                     val tapMediaHit = sharedMediaHitRef[0].targets.firstOrNull {
                         it.bounds.contains(tapNativeX, tapNativeY)
                     }
                     if (activeDrag == "MEDIA") {
+                        onMediaClick()
+                        val curPresetTap = LockscreenMediaKitRenderer.resolveSizePreset(state.lockscreenConfig)
                         when (tapMediaHit?.kind) {
-                            MediaHitKind.PILL_BODY,
+                            MediaHitKind.PILL_BODY -> {
+                                if (curPresetTap == MediaSizePreset.PILL) {
+                                    isHeroPosterOpen = true
+                                }
+                            }
                             MediaHitKind.ARTWORK_CARD -> {
-                                val curPresetTap = LockscreenMediaKitRenderer.resolveSizePreset(state.lockscreenConfig)
-                                val nextPreset = when (curPresetTap) {
-                                    MediaSizePreset.PILL -> MediaSizePreset.MEDIUM
-                                    MediaSizePreset.MEDIUM -> MediaSizePreset.BIG
-                                    MediaSizePreset.BIG -> MediaSizePreset.PILL
-                                }
-                                val nextStyle = if (nextPreset == MediaSizePreset.BIG) {
-                                    LockscreenMediaStyle.HERO_POSTER.id
-                                } else {
-                                    LockscreenMediaStyle.DYNAMIC_ISLAND.id
-                                }
-                                state.updateConfig {
-                                    it.copy(
-                                        lockscreenMediaStyle = nextStyle,
-                                        lockscreenMediaSizePreset = nextPreset.id,
-                                        lockscreenMediaExpandedOnStart = (nextPreset == MediaSizePreset.BIG)
-                                    )
+                                if (isHeroPosterOpen) {
+                                    isHeroPosterOpen = false
                                 }
                             }
                             MediaHitKind.PLAY_PAUSE -> previewMediaPlaying = !previewMediaPlaying
@@ -739,6 +847,8 @@ fun ClockStudioPreviewCard(
                             MediaHitKind.FAVORITE -> previewMediaFav = !previewMediaFav
                             else -> {}
                         }
+                    } else if (isHeroPosterOpen) {
+                        isHeroPosterOpen = false
                     } else when (activeDrag) {
                         "NOTIFS" -> {
                             val wasEditing = latestIsEditingNotifs
@@ -750,7 +860,7 @@ fun ClockStudioPreviewCard(
                                     hit?.kind == NotificationHitKind.ACTION_PILL -> {
                                         view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                                     }
-                                    (curStyle == NotificationStyle.ICONS_ONLY || curStyle == NotificationStyle.FROSTED_PILL) &&
+                                    latestSolvedLayout.effectivePillMode &&
                                         hit?.kind == NotificationHitKind.ICON_PEEK && hit.groupId != null -> {
                                         if (previewPeekGroupId == hit.groupId) {
                                             previewClosingPeekGroupId = hit.groupId
@@ -926,7 +1036,10 @@ fun ClockStudioPreviewCard(
                             mediaWavePhase = mediaWavePhase,
                             mediaArtRotationDeg = mediaArtRotationDeg,
                             mediaScrubbingPositionMs = previewMediaScrubMs,
-                            showMediaResizeOverlay = previewMediaSnapshot != null && (isMediaSelected || isDraggingMedia || isResizingMedia)
+                            showMediaResizeOverlay = previewMediaSnapshot != null && (isMediaSelected || isDraggingMedia || isResizingMedia) && !isHeroPosterOpen,
+                            mediaOverrideRect = mediaResizeOverrideRect ?: if (hasAnimatedMediaRect && !solvedMediaRect.isEmpty) {
+                                RectF(animMediaL.value, animMediaT.value, animMediaR.value, animMediaB.value)
+                            } else null
                         )
 
                         drawIntoCanvas { canvas ->
@@ -976,66 +1089,57 @@ fun ClockStudioPreviewCard(
 
                         val scale = size.width / realW
 
+                        val minLineGap = 4f * densityVal * scale
+                        val mediaCardRef = sharedMediaHitRef[0].cardBounds
+                        val hasMediaBox = previewMediaSnapshot != null && (isMediaSelected || isDraggingMedia || isResizingMedia) && !isHeroPosterOpen && !mediaCardRef.isEmpty
+                        val mediaTopLimit = if (hasMediaBox) (mediaCardRef.top - 4f * densityVal) * scale - minLineGap else Float.MAX_VALUE
+
+                        val hasNotifBox = showNotificationPreview && sharedNotifBounds.width() > 0f && sharedNotifBounds.height() > 0f
+                        val nPadXPx = 7f * densityVal * scale
+                        val nPadYPx = 4f * densityVal * scale
+                        var notifBoxTop = sharedNotifBounds.top * scale - nPadYPx
+                        var notifBoxBottom = (sharedNotifBounds.bottom * scale + nPadYPx).coerceAtMost(mediaTopLimit)
+                        if (notifBoxBottom < notifBoxTop + 12f * scale) notifBoxBottom = notifBoxTop + 12f * scale
+
                         if (state.layerStack.clockLayer.isVisible && sharedPathBounds.width() > 0f && sharedPathBounds.height() > 0f) {
-                            val padXPx = 12f * densityVal * scale
-                            val padYPx = 8f * densityVal * scale
+                            val padXPx = 10f * densityVal * scale
+                            val padYPx = 5f * densityVal * scale
+                            val clockTop = sharedPathBounds.top * scale - padYPx
+                            val nextObstacleTop = if (hasNotifBox && notifBoxTop > clockTop + 12f * scale) {
+                                notifBoxTop - minLineGap
+                            } else {
+                                mediaTopLimit
+                            }
+                            val clockBottom = (sharedPathBounds.bottom * scale + padYPx).coerceAtMost(nextObstacleTop)
                             val clockOutlineAlpha = when {
                                 isDraggingClock -> 0.90f
                                 isClockSelected -> 0.68f
-                                else -> 0.36f
+                                else -> 0.24f
                             }
-                            drawRoundRect(
-                                color = Color.White.copy(alpha = clockOutlineAlpha),
-                                topLeft = Offset(
-                                    sharedPathBounds.left * scale - padXPx,
-                                    sharedPathBounds.top * scale - padYPx
-                                ),
-                                size = Size(
-                                    sharedPathBounds.width() * scale + (padXPx * 2f),
-                                    sharedPathBounds.height() * scale + (padYPx * 2f)
-                                ),
-                                cornerRadius = CornerRadius(16.dp.toPx()),
-                                style = Stroke(
-                                    width = (if (isDraggingClock) 2.dp else 1.5.dp).toPx(),
-                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 12f), 0f)
+                            if (clockBottom > clockTop + 8f * scale) {
+                                drawRoundRect(
+                                    color = Color.White.copy(alpha = clockOutlineAlpha),
+                                    topLeft = Offset(sharedPathBounds.left * scale - padXPx, clockTop),
+                                    size = Size(sharedPathBounds.width() * scale + (padXPx * 2f), clockBottom - clockTop),
+                                    cornerRadius = CornerRadius(16.dp.toPx()),
+                                    style = Stroke(
+                                        width = (if (isDraggingClock) 2.dp else 1.5.dp).toPx(),
+                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 12f), 0f)
+                                    )
                                 )
-                            )
+                            }
                         }
 
-                        val mBounds = sharedMediaHitRef[0].cardBounds
-                        if (previewMediaSnapshot != null && (isMediaSelected || isDraggingMedia || isResizingMedia) && !mBounds.isEmpty) {
-                            val mPadXPx = 6f * densityVal * scale
-                            val mPadYPx = 6f * densityVal * scale
-                            drawRoundRect(
-                                color = Color.White.copy(alpha = if (isDraggingMedia || isResizingMedia) 0.92f else 0.65f),
-                                topLeft = Offset(mBounds.left * scale - mPadXPx, mBounds.top * scale - mPadYPx),
-                                size = Size(mBounds.width() * scale + mPadXPx * 2f, mBounds.height() * scale + mPadYPx * 2f),
-                                cornerRadius = CornerRadius(22.dp.toPx()),
-                                style = Stroke(
-                                    width = (if (isDraggingMedia || isResizingMedia) 2.dp else 1.4.dp).toPx(),
-                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
-                                )
-                            )
-                        }
-
-                        if (showNotificationPreview && sharedNotifBounds.width() > 0f && sharedNotifBounds.height() > 0f) {
-                            val nPadXPx = 8f * densityVal * scale
-                            val nPadYPx = 6f * densityVal * scale
+                        if (hasNotifBox) {
                             val notifOutlineAlpha = when {
                                 isDraggingNotifs -> 0.92f
                                 isEditingNotifications -> 0.72f
-                                else -> 0.38f
+                                else -> 0.26f
                             }
                             drawRoundRect(
                                 color = Color.White.copy(alpha = notifOutlineAlpha),
-                                topLeft = Offset(
-                                    sharedNotifBounds.left * scale - nPadXPx,
-                                    sharedNotifBounds.top * scale - nPadYPx
-                                ),
-                                size = Size(
-                                    sharedNotifBounds.width() * scale + (nPadXPx * 2f),
-                                    sharedNotifBounds.height() * scale + (nPadYPx * 2f)
-                                ),
+                                topLeft = Offset(sharedNotifBounds.left * scale - nPadXPx, notifBoxTop),
+                                size = Size(sharedNotifBounds.width() * scale + (nPadXPx * 2f), notifBoxBottom - notifBoxTop),
                                 cornerRadius = CornerRadius(18.dp.toPx()),
                                 style = Stroke(
                                     width = (if (isDraggingNotifs) 2.dp else 1.5.dp).toPx(),

@@ -199,6 +199,15 @@ fun EditorNotificationsPanel(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             FilterChip(
+                                selected = state.lockscreenConfig.notificationPillMode,
+                                onClick = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                    state.updateConfig { it.copy(notificationPillMode = !it.notificationPillMode) }
+                                },
+                                label = { Text("Pill Mode", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                                shape = CircleShape
+                            )
+                            FilterChip(
                                 selected = state.lockscreenConfig.notificationShowAvatars,
                                 onClick = {
                                     view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)

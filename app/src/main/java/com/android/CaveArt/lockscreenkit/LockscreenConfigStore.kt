@@ -48,6 +48,7 @@ object LockscreenConfigStore {
             put("notificationShowActions", config.notificationShowActions)
             put("notificationIncludeSilent", config.notificationIncludeSilent)
             put("notificationColoredIcons", config.notificationColoredIcons)
+            put("notificationPillMode", config.notificationPillMode)
             put("notificationX", config.notificationX.toDouble())
             put("notificationY", config.notificationY.toDouble())
             put("notifClockX", config.notifClockX.toDouble())
@@ -149,6 +150,7 @@ object LockscreenConfigStore {
                 notificationShowActions = root.optBoolean("notificationShowActions", true),
                 notificationIncludeSilent = root.optBoolean("notificationIncludeSilent", true),
                 notificationColoredIcons = root.optBoolean("notificationColoredIcons", false),
+                notificationPillMode = root.optBoolean("notificationPillMode", false),
                 notificationX = root.optDouble("notificationX", 0.0).toFloat(),
                 notificationY = root.optDouble("notificationY", -1.0).toFloat(),
                 notifClockX = root.optDouble("notifClockX", 0.0).toFloat(),

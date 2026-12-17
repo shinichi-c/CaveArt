@@ -107,10 +107,7 @@ object LockscreenMediaKitRenderer {
     }
 
     fun resolveSizePreset(config: LockscreenConfig): MediaSizePreset {
-        return when (LockscreenMediaStyle.fromId(config.lockscreenMediaStyle)) {
-            LockscreenMediaStyle.HERO_POSTER -> MediaSizePreset.BIG
-            else -> MediaSizePreset.fromId(config.lockscreenMediaSizePreset)
-        }
+        return MediaSizePreset.fromId(config.lockscreenMediaSizePreset)
     }
 
     fun measureCardSizePx(
@@ -135,12 +132,91 @@ object LockscreenMediaKitRenderer {
             }
             MediaSizePreset.BIG -> {
                 val w = ((screenW - 44f * density) * s).coerceIn(244f * density, maxAvailW)
-                val artSide = min(w * 0.88f, 306f * density * s)
-                val deckH = (146f * density * s).coerceIn(124f * density, 168f * density)
-                val gap = 14f * density * s
-                w to (artSide + gap + deckH)
+                val pad = 15f * density * s
+                val artW = (w - pad * 2f).coerceAtLeast(120f * density)
+                val artH = min(artW * 0.88f, 234f * density * s)
+                val deckH = (138f * density * s).coerceIn(118f * density, 160f * density)
+                w to (pad * 2f + artH + deckH)
             }
         }
+    }
+
+    fun measureMinBigCardHeightPx(scale: Float, density: Float): Float {
+        val s = scale.coerceIn(0.75f, 1.10f)
+        return (208f * density * s).coerceIn(194f * density, 232f * density)
+    }
+
+    fun measureHeroPosterSizePx(
+        scale: Float,
+        screenW: Float,
+        density: Float
+    ): Pair<Float, Float> {
+        val s = scale.coerceIn(0.75f, 1.30f)
+        val maxAvailW = (screenW - 36f * density).coerceAtLeast(180f * density)
+        val w = ((screenW - 44f * density) * s).coerceIn(244f * density, maxAvailW)
+        val artSide = min(w * 0.88f, 306f * density * s)
+        val deckH = (146f * density * s).coerceIn(124f * density, 168f * density)
+        val gap = 14f * density * s
+        return w to (artSide + gap + deckH)
+    }
+
+    fun computeHeroPosterRect(
+        config: LockscreenConfig,
+        screenW: Float,
+        screenH: Float,
+        density: Float,
+        udfpsY: Float = -1f,
+        udfpsRadius: Float = 0f,
+        minTopBoundPx: Float = 148f * density
+    ): RectF {
+        val (rawW, rawH) = measureHeroPosterSizePx(config.lockscreenMediaScale, screenW, density)
+        val safeBottom = LockscreenSceneRenderer.computeNotificationsMaxBottomPx(
+            screenH, density, udfpsY, udfpsRadius
+        ) - 10f * density
+        val availH = (safeBottom - minTopBoundPx).coerceAtLeast(160f * density)
+        val fitScale = if (rawH > availH) (availH / rawH).coerceIn(0.66f, 1f) else 1f
+        val w = rawW * fitScale
+        val h = rawH * fitScale
+        val sidePad = 18f * density
+        val maxShiftX = ((screenW - sidePad * 2f - w) * 0.5f).coerceAtLeast(0f)
+        val cx = (screenW * 0.5f) + (config.lockscreenMediaX * density).coerceIn(-maxShiftX, maxShiftX)
+        val extraSpace = (availH - h).coerceAtLeast(0f)
+        val topY = minTopBoundPx + (extraSpace * 0.42f)
+        return RectF(cx - w * 0.5f, topY, cx + w * 0.5f, topY + h)
+    }
+
+    fun computeLiveResizedMediaRect(
+        liveProgress: Float,
+        anchorCenterX: Float,
+        anchorBottomY: Float,
+        scale: Float,
+        screenW: Float,
+        screenH: Float,
+        density: Float,
+        udfpsY: Float = -1f,
+        udfpsRadius: Float = 0f,
+        minTopBoundPx: Float = 96f * density
+    ): RectF {
+        val p = liveProgress.coerceIn(0f, 2f)
+        val (wP, hP) = measureCardSizePx(MediaSizePreset.PILL, scale, screenW, density)
+        val (wM, hM) = measureCardSizePx(MediaSizePreset.MEDIUM, scale, screenW, density)
+        val (wB, hB) = measureCardSizePx(MediaSizePreset.BIG, scale, screenW, density)
+        val (w, h) = if (p <= 1f) {
+            (wP + (wM - wP) * p) to (hP + (hM - hP) * p)
+        } else {
+            val t = p - 1f
+            (wM + (wB - wM) * t) to (hM + (hB - hM) * t)
+        }
+        val sidePad = 18f * density
+        val minCx = sidePad + w * 0.5f
+        val maxCx = (screenW - sidePad - w * 0.5f).coerceAtLeast(minCx)
+        val cx = anchorCenterX.coerceIn(minCx, maxCx)
+        val safeBottom = LockscreenSceneRenderer.computeNotificationsMaxBottomPx(
+            screenH, density, udfpsY, udfpsRadius
+        ) - 10f * density
+        val maxTop = (safeBottom - h).coerceAtLeast(minTopBoundPx)
+        val topY = (anchorBottomY - h).coerceIn(minTopBoundPx, maxTop)
+        return RectF(cx - w * 0.5f, topY, cx + w * 0.5f, topY + h)
     }
 
     fun computeDefaultMediaCardRect(
@@ -152,25 +228,45 @@ object LockscreenMediaKitRenderer {
         navBarPadPx: Int = 0,
         udfpsY: Float = -1f,
         udfpsRadius: Float = 0f,
-        minTopBoundPx: Float = 96f * density
+        minTopBoundPx: Float = 148f * density,
+        anchorBottomWhenBig: Boolean = false,
+        overrideHeightPx: Float? = null
     ): RectF {
-        val (w, h) = measureCardSizePx(preset, config.lockscreenMediaScale, screenW, density)
-        val sidePad = 18f * density
-        val maxShiftX = ((screenW - sidePad * 2f - w) * 0.5f).coerceAtLeast(0f)
-        val cx = (screenW * 0.5f) + (config.lockscreenMediaX * density).coerceIn(-maxShiftX, maxShiftX)
-
+        val (rawW, rawH) = measureCardSizePx(preset, config.lockscreenMediaScale, screenW, density)
         val safeBottom = LockscreenSceneRenderer.computeNotificationsMaxBottomPx(
             screenH, density, udfpsY, udfpsRadius
         ) - 10f * density
+        val availH = (safeBottom - minTopBoundPx).coerceAtLeast(52f * density)
+        val minBigH = measureMinBigCardHeightPx(config.lockscreenMediaScale, density)
+        val w: Float
+        val h: Float
+        if (preset == MediaSizePreset.BIG && overrideHeightPx != null) {
+            w = rawW
+            h = overrideHeightPx.coerceIn(minBigH, rawH)
+        } else if (preset == MediaSizePreset.BIG && rawH > availH) {
+            w = rawW
+            h = availH.coerceIn(minBigH, rawH)
+        } else {
+            w = rawW
+            h = rawH
+        }
+        val sidePad = 18f * density
+        val maxShiftX = ((screenW - sidePad * 2f - w) * 0.5f).coerceAtLeast(0f)
+        val cx = (screenW * 0.5f) + (config.lockscreenMediaX * density).coerceIn(-maxShiftX, maxShiftX)
         val maxTop = (safeBottom - h).coerceAtLeast(minTopBoundPx)
 
-        val topY = if (config.lockscreenMediaY >= 0f) {
+        val topY = if (anchorBottomWhenBig && preset == MediaSizePreset.BIG) {
+            if (config.lockscreenMediaY >= 0f) {
+                max(config.lockscreenMediaY * density, minTopBoundPx).coerceIn(minTopBoundPx, maxTop)
+            } else {
+                maxTop
+            }
+        } else if (config.lockscreenMediaY >= 0f) {
             (config.lockscreenMediaY * density).coerceIn(minTopBoundPx, maxTop)
         } else {
             if (preset == MediaSizePreset.BIG) {
-                (minTopBoundPx + ((maxTop - minTopBoundPx) * 0.48f)).coerceIn(minTopBoundPx, maxTop)
+                (minTopBoundPx + ((maxTop - minTopBoundPx) * 0.68f)).coerceIn(minTopBoundPx, maxTop)
             } else {
-                
                 maxTop
             }
         }
@@ -273,7 +369,8 @@ object LockscreenMediaKitRenderer {
         alphaScale: Float = 1f,
         pressedKind: MediaHitKind? = null,
         showResizeOverlay: Boolean = false,
-        drawBackdrop: Boolean = false
+        drawBackdrop: Boolean = false,
+        isHeroPoster: Boolean = false
     ): MediaHitLayout {
         val style = LockscreenMediaStyle.fromId(config.lockscreenMediaStyle)
         if (!snapshot.isActive || style == LockscreenMediaStyle.DISABLED || cardRect.isEmpty) {
@@ -289,19 +386,30 @@ object LockscreenMediaKitRenderer {
             frostBmp, wallpaperBitmap, screenW, screenH, wallpaperZoom
         )
 
-        if (drawBackdrop && preset == MediaSizePreset.BIG) {
+        if (drawBackdrop && isHeroPoster) {
             drawExpandedBackdrop(canvas, snapshot, frostBmp, frostMatrix, screenW, screenH, alphaInt / 255f)
         }
 
         val targets = mutableListOf<MediaHitTarget>()
-        val scale = (cardRect.height() / when (preset) {
-            MediaSizePreset.PILL -> 52f * density
-            MediaSizePreset.MEDIUM -> 114f * density
-            MediaSizePreset.BIG -> 390f * density
-        }).coerceIn(0.72f, 1.35f)
+        val scale = if (!isHeroPoster && preset == MediaSizePreset.BIG) {
+            val refW = (screenW - 44f * density).coerceAtLeast(220f * density)
+            (cardRect.width() / refW).coerceIn(0.86f, 1.18f)
+        } else {
+            val refHeight = when {
+                isHeroPoster -> 390f * density
+                preset == MediaSizePreset.PILL -> 52f * density
+                else -> 114f * density
+            }
+            (cardRect.height() / refHeight).coerceIn(0.84f, 1.18f)
+        }
         val d = density * scale
 
-        val seekRectOut = when (preset) {
+        val seekRectOut = if (isHeroPoster) {
+            drawOneUiHeroPoster(
+                canvas, snapshot, config, cardRect, d, wavePhaseRad, marqueeElapsedSec,
+                scrubOverridePosMs, frostBmp, frostMatrix, isNightMode, alphaScale, pressedKind, targets
+            )
+        } else when (preset) {
             MediaSizePreset.PILL -> {
                 drawCompactPill(
                     canvas, snapshot, cardRect, d, artRotationDeg, marqueeElapsedSec,
@@ -313,13 +421,13 @@ object LockscreenMediaKitRenderer {
                 canvas, snapshot, config, cardRect, d, wavePhaseRad, marqueeElapsedSec,
                 scrubOverridePosMs, frostBmp, frostMatrix, isNightMode, alphaScale, pressedKind, targets
             )
-            MediaSizePreset.BIG -> drawOneUiHeroPoster(
+            MediaSizePreset.BIG -> drawBigCard(
                 canvas, snapshot, config, cardRect, d, wavePhaseRad, marqueeElapsedSec,
                 scrubOverridePosMs, frostBmp, frostMatrix, isNightMode, alphaScale, pressedKind, targets
             )
         }
 
-        val resizeRect = if (showResizeOverlay) {
+        val resizeRect = if (showResizeOverlay && !isHeroPoster) {
             drawCornerArcResizerBorder(canvas, cardRect, preset, density)
         } else RectF()
 
@@ -338,7 +446,7 @@ object LockscreenMediaKitRenderer {
 
     /**
      * Draws the clean thin rounded-rectangle selection border + thick curved corner-arc
-     * resizer handle at the bottom-right corner (matching OxygenOS / iOS lockscreen resizer).
+     * resizer handle at the bottom-right corner (matching Screenshot #1).
      */
     private fun drawCornerArcResizerBorder(
         canvas: Canvas,
@@ -346,27 +454,29 @@ object LockscreenMediaKitRenderer {
         preset: MediaSizePreset,
         density: Float
     ): RectF {
-        val pad = 6f * density
+        val pad = 4f * density
         val box = RectF(cardRect.left - pad, cardRect.top - pad, cardRect.right + pad, cardRect.bottom + pad)
         val cornerR = when (preset) {
-            MediaSizePreset.PILL -> box.height() * 0.5f
+            MediaSizePreset.PILL -> (box.height() * 0.5f).coerceAtMost(32f * density)
             else -> 28f * density
         }
 
-        strokePaint.clearShadowLayer()
         strokePaint.shader = null
+        strokePaint.setShadowLayer(4f * density, 0f, 1f * density, Color.argb(90, 0, 0, 0))
         strokePaint.strokeWidth = 1.25f * density
-        strokePaint.color = Color.argb(185, 255, 255, 255)
+        strokePaint.color = Color.argb(190, 255, 255, 255)
         canvas.drawRoundRect(box, cornerR, cornerR, strokePaint)
-        
-        val arcR = cornerR.coerceIn(14f * density, 30f * density)
-        val arcRect = RectF(box.right - arcR * 2f, box.bottom - arcR * 2f, box.right, box.bottom)
-        strokePaint.strokeWidth = 3.8f * density
-        strokePaint.color = Color.WHITE
-        canvas.drawArc(arcRect, 5f, 80f, false, strokePaint)
 
-        val hitPad = 24f * density
-        return RectF(box.right - hitPad, box.bottom - hitPad, box.right + 14f * density, box.bottom + 14f * density)
+        val arcR = cornerR.coerceIn(16f * density, 30f * density)
+        val arcRect = RectF(box.right - arcR * 2f, box.bottom - arcR * 2f, box.right, box.bottom)
+        strokePaint.strokeWidth = 4.2f * density
+        strokePaint.color = Color.WHITE
+        canvas.drawArc(arcRect, 8f, 74f, false, strokePaint)
+        strokePaint.clearShadowLayer()
+
+        val hitIn = 34f * density
+        val hitOut = 20f * density
+        return RectF(box.right - hitIn, box.bottom - hitIn, box.right + hitOut, box.bottom + hitOut)
     }
 
     private fun drawFrostedSurface(
@@ -415,9 +525,6 @@ object LockscreenMediaKitRenderer {
             canvas.drawRoundRect(rect, cornerR, cornerR, fillPaint)
         }
 
-        strokePaint.strokeWidth = 0.95f * d
-        strokePaint.color = Color.argb((alphaInt * 0.34f).roundToInt(), 255, 255, 255)
-        canvas.drawRoundRect(rect, cornerR, cornerR, strokePaint)
     }
 
     private fun drawCompactPill(
@@ -542,6 +649,10 @@ object LockscreenMediaKitRenderer {
         val alphaInt = (alphaScale.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
         val cornerR = 24f * d
         drawFrostedSurface(canvas, rect, cornerR, snapshot.accentColor, frostBmp, frostMatrix, isNightMode, alphaInt, d)
+        clipPath.rewind()
+        clipPath.addRoundRect(rect, cornerR, cornerR, Path.Direction.CW)
+        canvas.save()
+        canvas.clipPath(clipPath)
 
         val pad = 13f * d
         val artSz = (rect.height() - pad * 2f).coerceIn(58f * d, 96f * d)
@@ -618,6 +729,141 @@ object LockscreenMediaKitRenderer {
         drawHeartGlyph(canvas, favCx, ctrlCy, 15f * d, filled = favActive, tint = if (favActive) activeColor else inkSecondary, density = d)
         outTargets.add(MediaHitTarget(MediaHitKind.FAVORITE, RectF(favCx - 16f * d, ctrlCy - 16f * d, favCx + 16f * d, ctrlCy + 16f * d)))
 
+        canvas.restore()
+        return seekRect
+    }
+
+    /**
+     * Unified Big Media Player card (Screenshot #2):
+     * Single frosted tinted card with large square/rounded album art on top,
+     * Title/Artist + circular output route button below, seekbar with times,
+     * and Prev / Play-Pause / Next / Favorite controls along the bottom.
+     */
+    private fun drawBigCard(
+        canvas: Canvas,
+        snapshot: MediaPlaybackSnapshot,
+        config: LockscreenConfig,
+        rect: RectF,
+        d: Float,
+        wavePhaseRad: Float,
+        marqueeElapsedSec: Float,
+        scrubOverridePosMs: Long?,
+        frostBmp: Bitmap?,
+        frostMatrix: Matrix?,
+        isNightMode: Boolean,
+        alphaScale: Float,
+        pressedKind: MediaHitKind?,
+        outTargets: MutableList<MediaHitTarget>
+    ): RectF {
+        val alphaInt = (alphaScale.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+        val cornerR = 26f * d
+        drawFrostedSurface(canvas, rect, cornerR, snapshot.accentColor, frostBmp, frostMatrix, isNightMode, alphaInt, d)
+        clipPath.rewind()
+        clipPath.addRoundRect(rect, cornerR, cornerR, Path.Direction.CW)
+        canvas.save()
+        canvas.clipPath(clipPath)
+
+        val pad = 14f * d
+        val controlsDeckH = 128f * d
+        val artW = (rect.width() - pad * 2f).coerceAtLeast(100f * d)
+        val artH = (rect.height() - pad * 2f - controlsDeckH).coerceIn(66f * d, artW * 0.94f)
+        val artRect = RectF(
+            rect.left + pad,
+            rect.top + pad,
+            rect.right - pad,
+            rect.top + pad + artH
+        )
+        drawRoundedArtwork(canvas, snapshot, artRect, 16f * d, alphaInt, d)
+        outTargets.add(MediaHitTarget(MediaHitKind.ARTWORK_CARD, artRect))
+
+        val contentLeft = rect.left + pad
+        val contentRight = rect.right - pad
+        val inkPrimary = Color.argb(alphaInt, 255, 255, 255)
+        val inkSecondary = Color.argb((alphaInt * 0.80f).roundToInt(), 230, 234, 244)
+        val inkMuted = Color.argb((alphaInt * 0.65f).roundToInt(), 210, 216, 228)
+        val activeColor = scaleAlpha(snapshot.accentColor, alphaScale)
+
+        val metaTop = artRect.bottom + 10f * d
+        val routeSz = 28f * d
+        val routeCx = contentRight - routeSz * 0.5f
+        val routeCy = metaTop + 17f * d
+        fillPaint.clearShadowLayer()
+        fillPaint.color = if (pressedKind == MediaHitKind.OUTPUT_SELECTOR) {
+            Color.argb((alphaInt * 0.28f).roundToInt(), 255, 255, 255)
+        } else {
+            Color.argb((alphaInt * 0.14f).roundToInt(), 255, 255, 255)
+        }
+        canvas.drawCircle(routeCx, routeCy, routeSz * 0.5f, fillPaint)
+        drawOutputRouteGlyph(canvas, snapshot.outputDeviceType, routeCx, routeCy, 14.5f * d, activeColor, d)
+        outTargets.add(
+            MediaHitTarget(
+                MediaHitKind.OUTPUT_SELECTOR,
+                RectF(routeCx - 18f * d, metaTop - 2f * d, contentRight + 4f * d, routeCy + 18f * d)
+            )
+        )
+
+        val textAvailW = (routeCx - routeSz * 0.5f - 10f * d - contentLeft).coerceAtLeast(80f * d)
+        titlePaint.textSize = 15.2f * d
+        titlePaint.color = inkPrimary
+        subPaint.textSize = 12.2f * d
+        subPaint.color = inkSecondary
+
+        canvas.save()
+        canvas.clipRect(contentLeft, metaTop - 2f * d, routeCx - routeSz * 0.5f - 6f * d, metaTop + 40f * d)
+        drawMarqueeText(canvas, snapshot.title, contentLeft, metaTop + 13.5f * d, textAvailW, marqueeElapsedSec, titlePaint)
+        if (snapshot.artist.isNotBlank()) {
+            drawMarqueeText(canvas, snapshot.artist, contentLeft, metaTop + 31.5f * d, textAvailW, marqueeElapsedSec * 0.9f, subPaint)
+        }
+        canvas.restore()
+
+        val seekTrackY = metaTop + 50f * d
+        val seekRect = drawSeekbarWithTimes(
+            canvas, snapshot, config, contentLeft, contentRight, seekTrackY, d,
+            wavePhaseRad, scrubOverridePosMs, activeColor, inkPrimary, inkMuted, alphaInt, pressedKind
+        )
+        outTargets.add(MediaHitTarget(MediaHitKind.SEEKBAR, seekRect))
+
+        val ctrlCy = (rect.bottom - 21f * d).coerceAtLeast(seekTrackY + 32f * d)
+        val span = (contentRight - contentLeft).coerceAtLeast(120f * d)
+        val prevCx = contentLeft + span * 0.14f
+        val playCx = contentLeft + span * 0.40f
+        val nextCx = contentLeft + span * 0.66f
+        val favCx = contentLeft + span * 0.89f
+
+        if (pressedKind == MediaHitKind.PREV) {
+            fillPaint.color = Color.argb((alphaInt * 0.16f).roundToInt(), 255, 255, 255)
+            canvas.drawCircle(prevCx, ctrlCy, 18f * d, fillPaint)
+        }
+        drawSkipGlyph(canvas, prevCx, ctrlCy, 18f * d, isNext = false, tint = inkPrimary)
+        outTargets.add(MediaHitTarget(MediaHitKind.PREV, RectF(prevCx - 22f * d, ctrlCy - 20f * d, prevCx + 22f * d, ctrlCy + 20f * d)))
+
+        if (pressedKind == MediaHitKind.PLAY_PAUSE) {
+            fillPaint.color = Color.argb((alphaInt * 0.18f).roundToInt(), 255, 255, 255)
+            canvas.drawCircle(playCx, ctrlCy, 21f * d, fillPaint)
+        }
+        if (snapshot.isPlaying) {
+            drawPauseGlyph(canvas, playCx, ctrlCy, 21f * d, inkPrimary)
+        } else {
+            drawPlayGlyph(canvas, playCx, ctrlCy, 21f * d, inkPrimary)
+        }
+        outTargets.add(MediaHitTarget(MediaHitKind.PLAY_PAUSE, RectF(playCx - 24f * d, ctrlCy - 22f * d, playCx + 24f * d, ctrlCy + 22f * d)))
+
+        if (pressedKind == MediaHitKind.NEXT) {
+            fillPaint.color = Color.argb((alphaInt * 0.16f).roundToInt(), 255, 255, 255)
+            canvas.drawCircle(nextCx, ctrlCy, 18f * d, fillPaint)
+        }
+        drawSkipGlyph(canvas, nextCx, ctrlCy, 18f * d, isNext = true, tint = inkPrimary)
+        outTargets.add(MediaHitTarget(MediaHitKind.NEXT, RectF(nextCx - 22f * d, ctrlCy - 20f * d, nextCx + 22f * d, ctrlCy + 20f * d)))
+
+        val favActive = snapshot.isFavorite == true
+        if (pressedKind == MediaHitKind.FAVORITE) {
+            fillPaint.color = Color.argb((alphaInt * 0.16f).roundToInt(), 255, 255, 255)
+            canvas.drawCircle(favCx, ctrlCy, 18f * d, fillPaint)
+        }
+        drawHeartGlyph(canvas, favCx, ctrlCy, 17f * d, filled = favActive, tint = if (favActive) activeColor else inkSecondary, density = d)
+        outTargets.add(MediaHitTarget(MediaHitKind.FAVORITE, RectF(favCx - 20f * d, ctrlCy - 20f * d, favCx + 20f * d, ctrlCy + 20f * d)))
+
+        canvas.restore()
         return seekRect
     }
 
@@ -829,9 +1075,6 @@ object LockscreenMediaKitRenderer {
             drawMusicNoteGlyph(canvas, rect.centerX(), rect.centerY(), rect.height() * 0.32f, Color.argb(alphaInt, 255, 255, 255), d)
         }
         canvas.restore()
-        strokePaint.strokeWidth = 0.9f * d
-        strokePaint.color = Color.argb((alphaInt * 0.30f).roundToInt(), 255, 255, 255)
-        canvas.drawRoundRect(rect, cornerR, cornerR, strokePaint)
     }
 
     private fun drawSeekbarWithTimes(
@@ -911,8 +1154,9 @@ object LockscreenMediaKitRenderer {
         if (textW <= availWidth) {
             canvas.drawText(text, centerX - textW * 0.5f, baselineY, paint)
         } else {
+            val fm = paint.fontMetrics
             canvas.save()
-            canvas.clipRect(leftBound, baselineY - 24f, leftBound + availWidth, baselineY + 12f)
+            canvas.clipRect(leftBound, baselineY + fm.ascent - 6f, leftBound + availWidth, baselineY + fm.descent + 6f)
             drawMarqueeText(canvas, text, leftBound, baselineY, availWidth, elapsedSec, paint)
             canvas.restore()
         }

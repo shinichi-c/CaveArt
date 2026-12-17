@@ -534,25 +534,33 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
         val base = NotificationStyle.fromId(clockConfig.notificationStyle)
         if (base == NotificationStyle.STOCK || base == NotificationStyle.HIDDEN) return base
         val resolvedOverride = CaveArtXposedModule.activeStage?.currentLayout?.effectiveNotifStyleOverride
-        if (resolvedOverride != null) return resolvedOverride
+        return resolvedOverride ?: base
+    }
+
+    private fun isAutoPillForBigMedia(): Boolean {
         val mediaView = CaveArtXposedModule.activeStage?.mediaView
         val mediaActive = LockscreenMediaStyle.fromId(clockConfig.lockscreenMediaStyle) != LockscreenMediaStyle.DISABLED &&
             (mediaView?.snapshot?.isActive == true)
-        val preset = mediaView?.effectiveSizePreset() ?: clockConfig.lockscreenMediaSizePreset
-        return if (mediaActive && preset >= 1) NotificationStyle.FROSTED_PILL else base
+        val preset = LockscreenMediaKitRenderer.resolveSizePreset(clockConfig)
+        return mediaActive && preset == MediaSizePreset.BIG
     }
 
     private fun effectiveNotifConfig(): LockscreenConfig {
         val eff = effectiveNotifStyle()
-        return if (eff.id != clockConfig.notificationStyle) {
-            clockConfig.copy(notificationStyle = eff.id)
+        val effPill = CaveArtXposedModule.activeStage?.currentLayout?.effectivePillMode
+            ?: (clockConfig.notificationPillMode || isAutoPillForBigMedia())
+        return if (eff.id != clockConfig.notificationStyle || effPill != clockConfig.notificationPillMode) {
+            clockConfig.copy(notificationStyle = eff.id, notificationPillMode = effPill)
         } else clockConfig
     }
 
     private fun useRemoteCardsMode(): Boolean {
         val style = effectiveNotifStyle()
+        val heroPosterP = CaveArtXposedModule.activeMediaView?.heroPosterExpandProgress() ?: 0f
         return style == NotificationStyle.GROUPED_CARDS &&
+            !effectiveNotifConfig().notificationPillMode &&
             aodMorphProgress < 0.90f &&
+            heroPosterP < 0.72f &&
             !CaveArtXposedModule.isEditModeActive &&
             !CaveArtXposedModule.isEditorDismissing &&
             !CaveArtXposedModule.isBouncerShowing &&
@@ -1453,12 +1461,15 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             lastHitLayout = NotificationHitLayout()
             return
         }
-        if (CaveArtXposedModule.isEditModeActive ||
+        val heroPosterP = CaveArtXposedModule.activeMediaView?.heroPosterExpandProgress() ?: 0f
+        if (heroPosterP >= 0.72f ||
+            CaveArtXposedModule.isEditModeActive ||
             CaveArtXposedModule.isEditorDismissing ||
             CaveArtXposedModule.isBouncerShowing ||
             CaveArtXposedModule.isQsExpanded ||
             !CaveArtXposedModule.isKeyguardActive(context)
         ) {
+            if (cardsScrollView.visibility != View.GONE) cardsScrollView.visibility = View.GONE
             lastHitLayout = NotificationHitLayout()
             return
         }
@@ -1529,11 +1540,11 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             (resolved?.shouldCollapseClock == true) ||
             CaveArtXposedModule.isShiftedForNotifications ||
             clockProgress > 0.02f
-        val openPeekH = if (isCollapsingNow && peekGroupId != null && peekProgress > 0.05f) {
+        val openPeekH = if ((isCollapsingNow || NotificationKitRenderer.isPillModeActive(effConfig)) && peekGroupId != null && peekProgress > 0.05f) {
             groups.firstOrNull { it.groupId == peekGroupId }?.let { grp ->
                 NotificationKitRenderer.measurePeekCardHeightPx(
-                    grp, minOf(sw - 32f * density, 344f * density), clockConfig, density
-                ) + 10f * density
+                    grp, minOf(sw - 32f * density, 344f * density), effConfig, density
+                ) + 14f * density
             } ?: 0f
         } else 0f
         val effectiveNotifH = notifH + openPeekH
@@ -1548,7 +1559,9 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
         val isStackCardStyle = style == NotificationStyle.GROUPED_CARDS ||
             style == NotificationStyle.CAPSULE_PILLS ||
             style == NotificationStyle.FLUID_STEPPED
-        val topY = if (clockConfig.notificationY >= 0f && resolved != null && resolved.notifHeightPx > 0f) {
+        val mediaActiveNow = LockscreenMediaStyle.fromId(clockConfig.lockscreenMediaStyle) != LockscreenMediaStyle.DISABLED &&
+            (CaveArtXposedModule.activeMediaView?.snapshot?.isActive == true)
+        val topY = if ((clockConfig.notificationY >= 0f || mediaActiveNow) && resolved != null && resolved.notifHeightPx > 0f) {
             resolved.notifTopY
         } else {
             LockscreenSceneRenderer.resolveNonOverlappingNotifTopPx(
@@ -1664,7 +1677,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
         }
 
         val peekVisible = !isDozingState && dozeAmount < 0.98f &&
-            (style == NotificationStyle.ICONS_ONLY || style == NotificationStyle.FROSTED_PILL) &&
+            NotificationKitRenderer.isPillModeActive(effConfig) &&
             peekGroupId != null
         if (peekVisible) {
             val peekGrp = groups.firstOrNull { it.groupId == peekGroupId }
@@ -1735,7 +1748,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
                     val tgt = downTarget
                     val group = tgt?.groupId?.let { gid -> groups.firstOrNull { it.groupId == gid } }
                     val canSwipePeek = tgt?.kind == NotificationHitKind.PEEK_CARD && group != null
-                    val canSwipeCompactPill = (style == NotificationStyle.FROSTED_PILL &&
+                    val canSwipeCompactPill = (NotificationKitRenderer.isPillModeActive(effectiveNotifConfig()) &&
                         peekGroupId == null &&
                         tgt?.kind == NotificationHitKind.ICON_PEEK &&
                         group != null) ||
@@ -1917,7 +1930,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             NotificationHitKind.ICON_PEEK -> {
                 val gid = target.groupId ?: return
                 val curStyle = NotificationStyle.fromId(clockConfig.notificationStyle)
-                if (curStyle == NotificationStyle.CAPSULE_PILLS || curStyle == NotificationStyle.FLUID_STEPPED) {
+                if (!effectiveNotifConfig().notificationPillMode && (curStyle == NotificationStyle.CAPSULE_PILLS || curStyle == NotificationStyle.FLUID_STEPPED)) {
                     toggleCanvasExpand(gid)
                 } else {
                     animatePeek(if (peekGroupId == gid) null else gid)
@@ -3191,6 +3204,8 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
         private fun toggleGroupExpand() {
             val g = boundGroup ?: return
             expandedGroupId = if (expandedGroupId == g.groupId) null else g.groupId
+            CaveArtXposedModule.refreshClockCollapseState(context)
+            CaveArtXposedModule.activeStage?.applySynchronizedFrame()
             syncRemoteCardsContainer()
         }
 

@@ -252,18 +252,7 @@ internal object LockscreenOverlayPanels {
                         LockscreenControlSpec.GRAVITY_INTENSITY_RANGE, LockscreenControlSpec::formatGravity
                     ))
                 }
-                add(OverlayAction(
-                    "clock_media_player", "Media Player", ToolbarIconKind.MEDIA, ActionKind.CHOICE,
-                    control = ClockControl.Choice(
-                        id = "clock_media_player",
-                        label = "Media Player",
-                        icon = ClockIcon.OPTIONS,
-                        options = LockscreenMediaStyle.values().map {
-                            ClockControl.ChoiceOption(it.id.toString(), it.label)
-                        },
-                        defaultKey = LockscreenMediaStyle.DYNAMIC_ISLAND.id.toString()
-                    )
-                ))
+
             }
         }
     }
@@ -306,47 +295,7 @@ internal object LockscreenOverlayPanels {
             ActionKind.CHOICE -> {
                 val ctrl = action.control as? ClockControl.Choice ?: return
                 val styleId = editConfig.styleId
-                val isMediaChoice = action.id == "clock_media_player"
-                if (isMediaChoice) {
-                    val isOff = editConfig.lockscreenMediaStyle == LockscreenMediaStyle.DISABLED.id
-                    val curPreset = LockscreenMediaKitRenderer.resolveSizePreset(editConfig)
-                    addHorizontalChipsRow(context, slot) { row ->
-                        row.addView(
-                            makeFilterChip(context, "Off", isOff, theme) {
-                                onConfigUpdated(editConfig.copy(lockscreenMediaStyle = LockscreenMediaStyle.DISABLED.id), false)
-                            },
-                            LinearLayout.LayoutParams(-2, dp(d, 36f)).apply { marginEnd = dp(d, 8f) }
-                        )
-                        MediaSizePreset.values().forEach { preset ->
-                            val selected = !isOff && curPreset == preset
-                            row.addView(
-                                makeFilterChip(context, preset.label, selected, theme) {
-                                    val nextStyle = if (preset == MediaSizePreset.BIG) LockscreenMediaStyle.HERO_POSTER.id else LockscreenMediaStyle.DYNAMIC_ISLAND.id
-                                    onConfigUpdated(
-                                        editConfig.copy(
-                                            lockscreenMediaStyle = nextStyle,
-                                            lockscreenMediaSizePreset = preset.id
-                                        ),
-                                        false
-                                    )
-                                },
-                                LinearLayout.LayoutParams(-2, dp(d, 36f)).apply { marginEnd = dp(d, 8f) }
-                            )
-                        }
-                        if (!isOff) {
-                            row.addView(
-                                makeFilterChip(context, "Waveform", editConfig.lockscreenMediaShowWaveform, theme) {
-                                    onConfigUpdated(
-                                        editConfig.copy(lockscreenMediaShowWaveform = !editConfig.lockscreenMediaShowWaveform),
-                                        false
-                                    )
-                                },
-                                LinearLayout.LayoutParams(-2, dp(d, 36f)).apply { marginEnd = dp(d, 8f) }
-                            )
-                        }
-                    }
-                    return
-                }
+
                 val cur = editConfig.getString(styleId, ctrl.id, ctrl.defaultKey)
                 addHorizontalChipsRow(context, slot) { row ->
                     ctrl.options.forEach { opt ->
@@ -814,6 +763,12 @@ internal object LockscreenOverlayPanels {
                         LinearLayout.LayoutParams(-2, dp(d, 32f)).apply { marginEnd = dp(d, 6f) }
                     )
                 }
+                row.addView(
+                    makeFilterChip(context, "Pill Mode", notifConfig.notificationPillMode, theme) {
+                        onUpdateNotifConfig(notifConfig.copy(notificationPillMode = !notifConfig.notificationPillMode))
+                    },
+                    LinearLayout.LayoutParams(-2, dp(d, 32f)).apply { marginEnd = dp(d, 6f) }
+                )
                 row.addView(
                     makeFilterChip(context, "Avatars", notifConfig.notificationShowAvatars, theme) {
                         onUpdateNotifConfig(notifConfig.copy(notificationShowAvatars = !notifConfig.notificationShowAvatars))

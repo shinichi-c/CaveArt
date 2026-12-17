@@ -142,6 +142,7 @@ data class LockscreenConfig(
     val notificationShowActions: Boolean = true,
     val notificationIncludeSilent: Boolean = true,
     val notificationColoredIcons: Boolean = false,
+    val notificationPillMode: Boolean = false,
     val notificationX: Float = 0f,
     val notificationY: Float = -1f,
     val notifClockX: Float = 0f,

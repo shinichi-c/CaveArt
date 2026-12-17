@@ -306,10 +306,19 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
     var isClockFocused: () -> Boolean = { true }
     var onConfigChanged: (LockscreenConfig) -> Unit = {}
     var onTapClockFocus: () -> Unit = {}
+    var onTapMediaFocus: () -> Unit = {}
     var onPeekChanged: () -> Unit = {}
 
     fun currentPeekGroupId(): String? = previewPeekGroupId
     fun currentExpandedGroupId(): String? = previewExpandedGroupId
+    fun currentHeroPosterProgress(): Float = heroPosterProgress
+    fun currentMediaResizeOverrideRect(): RectF? = mediaResizeOverrideRect
+
+    private var isHeroPosterOpen = false
+    private var heroPosterProgress = 0f
+    private val heroPosterHolder = FloatValueHolder(0f)
+    private var heroPosterSpring: SpringAnimation? = null
+    private var mediaResizeOverrideRect: RectF? = null
 
     private val clockBounds = RectF()
     private var lastSceneResult: LockscreenSceneDrawResult? = null
@@ -329,6 +338,14 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
 
     private var isCardDragging = false
     private var isDraggingNotifs = false
+    private var isResizingMedia = false
+    private var mediaHitAtDown: MediaHitTarget? = null
+    private var rawMediaX = 0f
+    private var rawMediaY = 0f
+    private var resizeStartP = 0f
+    private var resizeAnchorCx = 0f
+    private var resizeAnchorBottom = 0f
+    private var lastSnappedPresetId = -1
     private var dragMode = "CLOCK"
     private var downXView = 0f
     private var downYView = 0f
@@ -415,26 +432,38 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
         if ((isCardDragging || isDraggingNotifs) && isSnappedCenter) {
             canvas.drawLine(width / 2f, 0f, width / 2f, height.toFloat(), guidePaint)
         }
-        if (!clockBounds.isEmpty) {
-            val padX = dpf(12f) * scale
-            val padY = dpf(8f) * scale
-            dashPaint.color = Color.argb(if (isCardDragging && dragMode == "CLOCK") 230 else 155, 255, 255, 255)
-            dashPaint.strokeWidth = dpf(if (isCardDragging && dragMode == "CLOCK") 2.0f else 1.5f)
-            canvas.drawRoundRect(
-                clockBounds.left * scale - padX, clockBounds.top * scale - padY,
-                clockBounds.right * scale + padX, clockBounds.bottom * scale + padY,
-                dpf(16f), dpf(16f), dashPaint
-            )
-        }
+        val minLineGap = dpf(4f) * scale
+        val mb = lastSceneResult?.mediaHitLayout?.cardBounds
+        val mediaTopLimit = if (mb != null && !mb.isEmpty && !isHeroPosterOpen) (mb.top - dpf(4f)) * scale - minLineGap else Float.MAX_VALUE
         val nb = lastSceneResult?.notificationBoundsOnScreen
-        if (nb != null && !nb.isEmpty) {
-            val nPadX = dpf(8f) * scale
-            val nPadY = dpf(6f) * scale
-            dashPaint.color = Color.argb(if (isDraggingNotifs) 235 else 155, 255, 255, 255)
+        val hasNotifBox = nb != null && !nb.isEmpty
+        val nPadX = dpf(7f) * scale
+        val nPadY = dpf(4f) * scale
+        val notifTop = if (hasNotifBox) nb!!.top * scale - nPadY else Float.MAX_VALUE
+        val notifBot = if (hasNotifBox) (nb!!.bottom * scale + nPadY).coerceAtMost(mediaTopLimit) else Float.MAX_VALUE
+
+        if (!clockBounds.isEmpty) {
+            val padX = dpf(10f) * scale
+            val padY = dpf(5f) * scale
+            val clockTop = clockBounds.top * scale - padY
+            val nextTop = if (hasNotifBox && notifTop > clockTop + dpf(12f) * scale) notifTop - minLineGap else mediaTopLimit
+            val clockBot = (clockBounds.bottom * scale + padY).coerceAtMost(nextTop)
+            dashPaint.color = Color.argb(if (isCardDragging && dragMode == "CLOCK") 230 else if (isClockFocused()) 165 else 70, 255, 255, 255)
+            dashPaint.strokeWidth = dpf(if (isCardDragging && dragMode == "CLOCK") 2.0f else 1.5f)
+            if (clockBot > clockTop + dpf(8f) * scale) {
+                canvas.drawRoundRect(
+                    clockBounds.left * scale - padX, clockTop,
+                    clockBounds.right * scale + padX, clockBot,
+                    dpf(16f), dpf(16f), dashPaint
+                )
+            }
+        }
+        if (hasNotifBox && notifBot > notifTop + dpf(8f) * scale) {
+            dashPaint.color = Color.argb(if (isDraggingNotifs) 235 else 150, 255, 255, 255)
             dashPaint.strokeWidth = dpf(if (isDraggingNotifs) 2.0f else 1.5f)
             canvas.drawRoundRect(
-                nb.left * scale - nPadX, nb.top * scale - nPadY,
-                nb.right * scale + nPadX, nb.bottom * scale + nPadY,
+                nb!!.left * scale - nPadX, notifTop,
+                nb.right * scale + nPadX, notifBot,
                 dpf(18f), dpf(18f), dashPaint
             )
         }
@@ -498,20 +527,43 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
                     event.y in (scaledDateTop - hitPad)..(scaledDateBottom + hitPad) &&
                     event.x in (scaledDateCenterX - scaledDateHalfW - hitPad)..(scaledDateCenterX + scaledDateHalfW + hitPad)
 
+                val nativeTapX = event.x / previewScale
+                val nativeTapY = event.y / previewScale
+                val mediaHitLayout = lastSceneResult?.mediaHitLayout
+                mediaHitAtDown = mediaHitLayout?.targets?.firstOrNull { it.bounds.contains(nativeTapX, nativeTapY) }
+                val mediaCardBounds = mediaHitLayout?.cardBounds
+                val mediaPad = 10f * density
+                val hitMedia = mediaHitAtDown != null || (mediaCardBounds != null && !mediaCardBounds.isEmpty &&
+                    nativeTapX in (mediaCardBounds.left - mediaPad)..(mediaCardBounds.right + mediaPad) &&
+                    nativeTapY in (mediaCardBounds.top - mediaPad)..(mediaCardBounds.bottom + mediaPad))
+
                 val notifBounds = lastSceneResult?.notificationBoundsOnScreen
                 val notifPad = dpf(10f) * previewScale
-                val hitNotif = notifBounds != null && !notifBounds.isEmpty &&
+                val hitNotif = !hitMedia && notifBounds != null && !notifBounds.isEmpty &&
                     event.x in (notifBounds.left * previewScale - notifPad)..(notifBounds.right * previewScale + notifPad) &&
                     event.y in (notifBounds.top * previewScale - notifPad)..(notifBounds.bottom * previewScale + notifPad)
+
+                rawMediaX = cfg.lockscreenMediaX
+                rawMediaY = if (cfg.lockscreenMediaY >= 0f) cfg.lockscreenMediaY
+                else if (mediaCardBounds != null && !mediaCardBounds.isEmpty) mediaCardBounds.top / density
+                else (CaveArtXposedModule.screenH * 0.56f) / density
+                val curMediaPreset = LockscreenMediaKitRenderer.resolveSizePreset(cfg)
+                resizeStartP = curMediaPreset.id.toFloat()
+                lastSnappedPresetId = curMediaPreset.id
+                resizeAnchorCx = if (mediaCardBounds != null && !mediaCardBounds.isEmpty) mediaCardBounds.centerX() else CaveArtXposedModule.screenW * 0.5f
+                resizeAnchorBottom = if (mediaCardBounds != null && !mediaCardBounds.isEmpty) mediaCardBounds.bottom else CaveArtXposedModule.screenH * 0.72f
+                isResizingMedia = false
 
                 downXView = event.x
                 downYView = event.y
                 notifTouchMoved = false
                 dragMode = when {
+                    hitMedia -> "MEDIA"
                     hitNotif -> "NOTIFS"
                     hitDate -> "DATE"
                     else -> "CLOCK"
                 }
+                if (dragMode == "MEDIA") onTapMediaFocus()
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
@@ -577,7 +629,60 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
                     val dxDp = (dx / previewScale) / density
                     val dyDp = (dy / previewScale) / density
 
-                    if (dragMode == "DATE") {
+                    if (dragMode == "MEDIA") {
+                        if (mediaHitAtDown?.kind == MediaHitKind.RESIZE_HANDLE) {
+                            isResizingMedia = true
+                            val totalDx = (event.x - downXView) / previewScale
+                            val totalDy = (event.y - downYView) / previewScale
+                            val stepPx = 92f * density
+                            val liveP = (resizeStartP + (totalDx * 0.65f + totalDy * 0.85f) / stepPx).coerceIn(0f, 2f)
+                            val nextPreset = when {
+                                liveP < 0.50f -> MediaSizePreset.PILL
+                                liveP <= 1.50f -> MediaSizePreset.MEDIUM
+                                else -> MediaSizePreset.BIG
+                            }
+                            if (nextPreset.id != lastSnappedPresetId) {
+                                lastSnappedPresetId = nextPreset.id
+                                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                setHeroPosterPreview(false)
+                                onConfigChanged(
+                                    cfg.copy(
+                                        lockscreenMediaStyle = LockscreenMediaStyle.DYNAMIC_ISLAND.id,
+                                        lockscreenMediaSizePreset = nextPreset.id,
+                                        lockscreenMediaExpandedOnStart = false,
+                                        lockscreenMediaY = -1f
+                                    )
+                                )
+                            }
+                            mediaResizeOverrideRect = LockscreenMediaKitRenderer.computeLiveResizedMediaRect(
+                                liveProgress = liveP,
+                                anchorCenterX = resizeAnchorCx,
+                                anchorBottomY = resizeAnchorBottom,
+                                scale = cfg.lockscreenMediaScale,
+                                screenW = CaveArtXposedModule.screenW,
+                                screenH = CaveArtXposedModule.screenH,
+                                density = density,
+                                udfpsY = CaveArtXposedModule.cachedUdfpsY,
+                                udfpsRadius = CaveArtXposedModule.cachedUdfpsRadius
+                            )
+                            invalidate()
+                        } else {
+                            rawMediaX += dxDp
+                            rawMediaY += dyDp
+                            val presetNow = LockscreenMediaKitRenderer.resolveSizePreset(cfg)
+                            val (mwPx, mhPx) = LockscreenMediaKitRenderer.measureCardSizePx(
+                                presetNow, cfg.lockscreenMediaScale, CaveArtXposedModule.screenW, density
+                            )
+                            val maxShiftDp = (((CaveArtXposedModule.screenW / density) - 2f * LockscreenLayoutSpec.SIDE_SAFE_MARGIN_DP - (mwPx / density)) / 2f).coerceAtLeast(0f)
+                            rawMediaX = rawMediaX.coerceIn(-maxShiftDp, maxShiftDp)
+                            val maxBotDp = LockscreenSceneRenderer.computeNotificationsMaxBottomPx(
+                                CaveArtXposedModule.screenH, density, CaveArtXposedModule.cachedUdfpsY, CaveArtXposedModule.cachedUdfpsRadius
+                            ) / density - 8f
+                            val minTopDp = LockscreenSceneRenderer.computeMinSafeTopDp(getStatusBarPadPx().toFloat(), density)
+                            rawMediaY = rawMediaY.coerceIn(minTopDp, (maxBotDp - (mhPx / density)).coerceAtLeast(minTopDp))
+                            onConfigChanged(cfg.copy(lockscreenMediaX = rawMediaX, lockscreenMediaY = rawMediaY))
+                        }
+                    } else if (dragMode == "DATE") {
                         rawDateX += dxDp
                         rawDateY += dyDp
                         val clamped = clamp(cfg.copy(dateX = rawDateX, dateY = rawDateY), resolveOverlap = false)
@@ -628,7 +733,21 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (event.actionMasked == MotionEvent.ACTION_UP && dragMode == "NOTIFS" && !notifTouchMoved) {
+                if (isResizingMedia) {
+                    isResizingMedia = false
+                    mediaResizeOverrideRect = null
+                    performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                    invalidate()
+                }
+                if (event.actionMasked == MotionEvent.ACTION_UP && !isCardDragging && dragMode == "MEDIA") {
+                    val tapKind = mediaHitAtDown?.kind
+                    val curPresetTap = LockscreenMediaKitRenderer.resolveSizePreset(cfg)
+                    if (tapKind == MediaHitKind.PILL_BODY && curPresetTap == MediaSizePreset.PILL) {
+                        setHeroPosterPreview(true)
+                    } else if (tapKind == MediaHitKind.ARTWORK_CARD && isHeroPosterOpen) {
+                        setHeroPosterPreview(false)
+                    }
+                } else if (event.actionMasked == MotionEvent.ACTION_UP && dragMode == "NOTIFS" && !notifTouchMoved) {
                     handleNotifPreviewTap(event.x / previewScale, event.y / previewScale, cfg)
                 } else if (isCardDragging || isDraggingNotifs) {
                     val snapThresholdDp = (CaveArtXposedModule.screenW * LockscreenLayoutSpec.MAGNETIC_SNAP_WIDTH_RATIO) / density
@@ -648,7 +767,9 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
                         )
                     )
                 } else if (dragMode != "NOTIFS") {
-                    if (previewExpandedGroupId != null) {
+                    if (isHeroPosterOpen) {
+                        setHeroPosterPreview(false)
+                    } else if (previewExpandedGroupId != null) {
                         togglePreviewExpand(previewExpandedGroupId!!)
                     } else if (previewPeekGroupId != null) {
                         animatePreviewPeek(null)
@@ -674,7 +795,11 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
 
         if (hit.kind == NotificationHitKind.ACTION_PILL) {
             performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-        } else if ((style == NotificationStyle.ICONS_ONLY || style == NotificationStyle.FROSTED_PILL) &&
+        } else if (NotificationKitRenderer.isPillModeActive(
+                cfg,
+                hasActiveBigMedia = LockscreenMediaStyle.fromId(cfg.lockscreenMediaStyle) != LockscreenMediaStyle.DISABLED &&
+                    LockscreenMediaKitRenderer.resolveSizePreset(cfg) == MediaSizePreset.BIG
+            ) &&
             hit.kind == NotificationHitKind.ICON_PEEK && hit.groupId != null
         ) {
             performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -806,7 +931,31 @@ internal class LockscreenPreviewCanvasView(ctx: Context) : View(ctx) {
         }
     }
 
+    private fun setHeroPosterPreview(open: Boolean) {
+        if (isHeroPosterOpen == open) return
+        isHeroPosterOpen = open
+        heroPosterSpring?.cancel()
+        heroPosterHolder.value = heroPosterProgress * 100f
+        heroPosterSpring = SpringAnimation(heroPosterHolder).apply {
+            minimumVisibleChange = 0.2f
+            spring = SpringForce(if (open) 100f else 0f).apply {
+                stiffness = M3MotionTokens.DEFAULT_SPATIAL_STIFFNESS
+                dampingRatio = M3MotionTokens.DEFAULT_SPATIAL_DAMPING
+            }
+            addUpdateListener { _, value, _ ->
+                heroPosterProgress = (value / 100f).coerceIn(0f, 1.05f)
+                invalidate()
+            }
+            addEndListener { _, _, _, _ ->
+                heroPosterProgress = if (open) 1f else 0f
+                invalidate()
+            }
+            start()
+        }
+    }
+
     override fun onDetachedFromWindow() {
+        heroPosterSpring?.cancel()
         previewExpandSpring?.cancel()
         previewPeekSpring?.cancel()
         previewPeekAlphaSpring?.cancel()

@@ -76,29 +76,33 @@ class EditorialSplitClockStyle : BaseClockStyle() {
 
     override fun measure(ctx: ClockMeasureContext, config: LockscreenConfig): ClockMeasureResult {
         val s = scratch.get()!!
+        val p = ctx.notificationProgress.coerceIn(0f, 1f)
+        val horizP = ((p - 0.72f) / 0.28f).coerceIn(0f, 1f)
         val styleScale = config.scale
         val collapsedScale = kotlin.math.min(styleScale, 1.0f)
-        val effScale = styleScale + (collapsedScale - styleScale) * ctx.notificationProgress
-        val shrink = 1f - (0.32f * ctx.notificationProgress)
-        val digitPx = 124f * ctx.density * effScale * shrink
+        val effScale = styleScale + (collapsedScale - styleScale) * p
+        val shrink = 1f - (0.32f * p)
+        val baseDigitPx = 124f * ctx.density * effScale * shrink
+        val targetHorizDigitPx = min(baseDigitPx, 70f * ctx.density)
+        val digitPx = baseDigitPx + (targetHorizDigitPx - baseDigitPx) * horizP
         val rawOverlap = config.getFloat(id, "overlap", -0.14f)
-        val overlap = if (ctx.notificationProgress > 0.02f) max(rawOverlap, -0.14f + 0.12f * ctx.notificationProgress) else rawOverlap
+        val overlap = if (p > 0.02f) max(rawOverlap, -0.14f + 0.14f * p) else rawOverlap
         val align = config.getString(id, "align", "stagger")
-        val rowStep = digitPx * (0.86f + overlap)
+        val rowStep = digitPx * (0.86f + overlap) * (1f - horizP)
         val snap = ctx.atGlanceSnapshot
         val glanceStyle = AtAGlanceStyle.fromId(config.atGlanceStyle)
         val hasCtxSignal = config.atGlanceEnabled && snap != null &&
             AtAGlanceRenderer.extractContextSignal(snap).first != null &&
-            ctx.notificationProgress < 0.35f
+            p < 0.35f
         val isTwoLineMasthead = config.atGlanceEnabled &&
             (glanceStyle == AtAGlanceStyle.MINIMAL || glanceStyle == AtAGlanceStyle.TWO_LINE) &&
             (hasCtxSignal || (glanceStyle == AtAGlanceStyle.TWO_LINE && config.atGlanceWeather && snap?.weather != null))
         val extraGlanceH = when {
-            isTwoLineMasthead -> 26f * ctx.density * shrink
+            isTwoLineMasthead && p < 0.35f -> 26f * ctx.density * shrink
             hasCtxSignal -> 28f * ctx.density * shrink
             else -> 0f
         }
-        val datePillTotalH = (46f * ctx.density * shrink) + extraGlanceH
+        val datePillTotalH = (44f * ctx.density * shrink * (1f - 0.12f * horizP)) + extraGlanceH
 
         val parts = ctx.timeString.split(":")
         val hText = parts.getOrElse(0) { "09" }
@@ -106,7 +110,10 @@ class EditorialSplitClockStyle : BaseClockStyle() {
         s.paint.typeface = ctx.typeface
         s.paint.textSize = digitPx
         val capHeight = -s.paint.fontMetrics.ascent * 0.85f
-        val staggerShift = if (align == "stagger") digitPx * 0.34f else 0f
+        val hW = s.paint.measureText(hText)
+        val mW = s.paint.measureText(mText)
+        val cW = s.paint.measureText(":")
+        val staggerShift = if (align == "stagger") digitPx * 0.34f * (1f - horizP) else 0f
         val strokePad = if (config.getBool(id, "outline_hours", true)) 3.5f * ctx.density else 0f
 
         val baseDateStr = (snap?.dateText ?: ctx.dateString).uppercase(Locale.getDefault())
@@ -119,37 +126,41 @@ class EditorialSplitClockStyle : BaseClockStyle() {
             ctx.screenW - 36f * ctx.density,
             s.datePaint.measureText(pillText) + (if (weather != null) 22f * ctx.density * shrink else 0f) + 28f * ctx.density * shrink
         )
-        val measuredW = maxOf(
-            max(s.paint.measureText(hText), s.paint.measureText(mText)) + staggerShift + (8f * ctx.density) + strokePad,
-            pillEstW
-        )
+        val stackedW = max(hW, mW) + staggerShift + (8f * ctx.density) + strokePad
+        val horizW = hW + cW * 1.30f + mW + (8f * ctx.density) + strokePad
+        val clockRowW = stackedW + (horizW - stackedW) * horizP
+        val measuredW = maxOf(clockRowW, pillEstW)
 
         val w = max(digitPx * 1.6f, measuredW)
         val h = capHeight + rowStep + datePillTotalH + strokePad
 
-        val collapsedDigitPx = 124f * ctx.density * collapsedScale * 0.68f
+        val collapsedDigitPx = min(124f * ctx.density * collapsedScale * 0.68f, 70f * ctx.density)
         s.paint.textSize = collapsedDigitPx
         val collapsedCap = -s.paint.fontMetrics.ascent * 0.85f
-        val collapsedH = collapsedCap + collapsedDigitPx * (0.86f + overlap) + (46f * ctx.density * 0.68f)
+        val collapsedH = collapsedCap + (38f * ctx.density) + strokePad
 
         return ClockMeasureResult(
             contentWidthPx = w,
             contentHeightPx = h,
             topPadPx = 16f * ctx.density,
             bottomPadPx = 24f * ctx.density,
-            notificationCollapsedHeightPx = max(84f * ctx.density * 1.25f, collapsedH)
+            notificationCollapsedHeightPx = max(84f * ctx.density, collapsedH)
         )
     }
 
     override fun render(canvas: Canvas, frame: ClockFrameContext, config: LockscreenConfig): ClockRenderResult {
         val s = scratch.get()!!
+        val p = frame.notificationProgress.coerceIn(0f, 1f)
+        val horizP = ((p - 0.72f) / 0.28f).coerceIn(0f, 1f)
         val styleScale = config.scale
         val collapsedScale = kotlin.math.min(styleScale, 1.0f)
-        val effScale = styleScale + (collapsedScale - styleScale) * frame.notificationProgress
-        val shrink = 1f - (0.32f * frame.notificationProgress)
-        val digitPx = 124f * frame.density * effScale * shrink
+        val effScale = styleScale + (collapsedScale - styleScale) * p
+        val shrink = 1f - (0.32f * p)
+        val baseDigitPx = 124f * frame.density * effScale * shrink
+        val targetHorizDigitPx = min(baseDigitPx, 70f * frame.density)
+        val digitPx = baseDigitPx + (targetHorizDigitPx - baseDigitPx) * horizP
         val rawOverlap = config.getFloat(id, "overlap", -0.14f)
-        val overlap = if (frame.notificationProgress > 0.02f) max(rawOverlap, -0.14f + 0.12f * frame.notificationProgress) else rawOverlap
+        val overlap = if (p > 0.02f) max(rawOverlap, -0.14f + 0.14f * p) else rawOverlap
         val align = config.getString(id, "align", "stagger")
         val outlineHours = config.getBool(id, "outline_hours", true)
 
@@ -162,24 +173,35 @@ class EditorialSplitClockStyle : BaseClockStyle() {
 
         val hW = s.paint.measureText(hText)
         val mW = s.paint.measureText(mText)
+        val cW = s.paint.measureText(":")
         val staggerShift = if (align == "stagger") digitPx * 0.34f else 0f
         val maxRowW = max(hW, mW) + staggerShift
 
-        val leftX = when (align) {
+        val stackedLeftX = when (align) {
             "left" -> frame.clockCenterX - (maxRowW / 2f)
             "stagger" -> frame.clockCenterX - (maxRowW / 2f)
             else -> frame.clockCenterX - (hW / 2f)
         }
-        val minX = when (align) {
-            "left" -> leftX
+        val stackedMinX = when (align) {
+            "left" -> stackedLeftX
             "stagger" -> frame.clockCenterX + (maxRowW / 2f) - mW
             else -> frame.clockCenterX - (mW / 2f)
         }
 
+        val colonPad = cW * 0.14f
+        val totalHorizW = hW + cW + colonPad * 2f + mW
+        val horizStartX = frame.clockCenterX - (totalHorizW / 2f)
+        val horizColonX = horizStartX + hW + colonPad
+        val horizMinX = horizColonX + cW + colonPad
+
+        val leftX = stackedLeftX + (horizStartX - stackedLeftX) * horizP
+        val minX = stackedMinX + (horizMinX - stackedMinX) * horizP
+
         val fm = s.paint.fontMetrics
         val capHeight = -fm.ascent * 0.85f
         val hourBaseline = frame.clockTopY + capHeight
-        val minBaseline = hourBaseline + (digitPx * (0.86f + overlap))
+        val stackedMinBaseline = hourBaseline + (digitPx * (0.86f + overlap))
+        val minBaseline = stackedMinBaseline + (hourBaseline - stackedMinBaseline) * horizP
 
         s.path.rewind()
         s.tmpPath.rewind()
@@ -195,6 +217,14 @@ class EditorialSplitClockStyle : BaseClockStyle() {
             s.paint.style = Paint.Style.FILL
             s.paint.color = Color.WHITE
             canvas.drawText(hText, leftX, hourBaseline, s.paint)
+        }
+
+        if (horizP > 0.20f) {
+            val cAlpha = (((horizP - 0.20f) / 0.80f) * 255f).roundToInt().coerceIn(0, 255)
+            val colonY = hourBaseline - (capHeight * 0.08f)
+            s.paint.style = Paint.Style.FILL
+            s.paint.color = Color.argb(cAlpha, 255, 255, 255)
+            canvas.drawText(":", horizColonX, colonY, s.paint)
         }
 
         s.paint.style = Paint.Style.FILL
@@ -219,7 +249,7 @@ class EditorialSplitClockStyle : BaseClockStyle() {
         s.datePaint.clearShadowLayer()
         val pillPadH = 14f * frame.density * shrink
         val pillH = 28f * frame.density * shrink
-        val pillTop = minBaseline + (18f * frame.density * shrink)
+        val pillTop = max(hourBaseline, minBaseline) + (16f * frame.density * shrink * (1f - 0.22f * horizP))
         val maxGlanceRowW = (frame.screenW - 36f * frame.density).coerceAtLeast(120f * frame.density)
 
         s.pillPaint.color = Color.argb(
@@ -236,7 +266,7 @@ class EditorialSplitClockStyle : BaseClockStyle() {
 
         val anchorLeftX = minX.coerceIn(18f * frame.density, (frame.screenW - 140f * frame.density).coerceAtLeast(18f * frame.density))
         fun resolveAlignedStart(rowW: Float): Float {
-            return if (align == "left") {
+            return if (align == "left" && horizP < 0.35f) {
                 anchorLeftX.coerceAtMost((frame.screenW - 18f * frame.density - rowW).coerceAtLeast(18f * frame.density))
             } else {
                 val minCx = (rowW / 2f) + 18f * frame.density

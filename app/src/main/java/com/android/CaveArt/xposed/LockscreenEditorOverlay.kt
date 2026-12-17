@@ -40,6 +40,7 @@ class LockscreenEditorOverlay(context: Context) : FrameLayout(context) {
     private var backdropStyle = BackdropStyle.BLUR_BACKGROUND
 
     private var showNotifPreview = false
+    private var isMediaSelected = false
     private var notifPreviewProgress = 0f
     private val notifPreviewHolder = FloatValueHolder(0f)
     private var notifPreviewSpring: SpringAnimation? = null
@@ -115,6 +116,7 @@ class LockscreenEditorOverlay(context: Context) : FrameLayout(context) {
     private val styleCarouselView = StyleCarouselPagerView(context)
     private val styleNamePill = TextView(context)
     private val notifToggleBtn = TextView(context)
+    private val mediaToggleBtn = TextView(context)
     private val notifModeHintPill = TextView(context)
     private val notifControlsRow = LinearLayout(context)
     private val notifStylePill = TextView(context)
@@ -172,13 +174,22 @@ class LockscreenEditorOverlay(context: Context) : FrameLayout(context) {
             clipToOutline = true
         }
         previewCanvasView.apply {
-            sceneProvider = { sceneParamsFor(editConfig, showUdfps = true) }
+            sceneProvider = {
+                sceneParamsFor(
+                    editConfig,
+                    showUdfps = true,
+                    showMediaResizer = isMediaSelected,
+                    heroPosterP = currentHeroPosterProgress(),
+                    mediaOverride = currentMediaResizeOverrideRect()
+                )
+            }
             getConfig = { editConfig }
             getStatusBarPadPx = { statusBarPadPx }
             getNavBarPadPx = { navBarPadPx }
-            isClockFocused = { activeLayerScope == EditorLayerScope.CLOCK }
+            isClockFocused = { activeLayerScope == EditorLayerScope.CLOCK && !isMediaSelected }
             onConfigChanged = { next -> editConfig = next; onConfigMutated() }
-            onTapClockFocus = { focusScope(EditorLayerScope.CLOCK) }
+            onTapClockFocus = { isMediaSelected = false; focusScope(EditorLayerScope.CLOCK) }
+            onTapMediaFocus = { isMediaSelected = true }
             onPeekChanged = { syncNotifPreviewUI() }
         }
         previewCardFrame.addView(previewCanvasView, LayoutParams(-1, -1))
@@ -222,7 +233,29 @@ class LockscreenEditorOverlay(context: Context) : FrameLayout(context) {
                 toggleNotifPreview(!showNotifPreview)
             }
         }
-        topStartRow.addView(notifToggleBtn, LinearLayout.LayoutParams(-2, dp(34f)))
+        topStartRow.addView(notifToggleBtn, LinearLayout.LayoutParams(-2, dp(34f)).apply { marginEnd = dp(6f) })
+
+        mediaToggleBtn.apply {
+            text = "♪"
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(dp(12f), 0, dp(12f), 0)
+            background = pillBg()
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                val currentlyOn = editConfig.lockscreenMediaStyle != LockscreenMediaStyle.DISABLED.id
+                val nextOn = !currentlyOn
+                editConfig = editConfig.copy(
+                    lockscreenMediaStyle = if (nextOn) LockscreenMediaStyle.DYNAMIC_ISLAND.id else LockscreenMediaStyle.DISABLED.id
+                )
+                isMediaSelected = nextOn
+                syncMediaToggleUI()
+                onConfigMutated()
+            }
+        }
+        topStartRow.addView(mediaToggleBtn, LinearLayout.LayoutParams(-2, dp(34f)))
         previewCardFrame.addView(topStartRow, LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { setMargins(dp(14f), dp(14f), dp(14f), dp(14f)) })
 
         val doneBtn = TextView(context).apply {
@@ -334,6 +367,15 @@ class LockscreenEditorOverlay(context: Context) : FrameLayout(context) {
         applyRootPadding()
     }
 
+    private fun syncMediaToggleUI() {
+        val isMediaOn = editConfig.lockscreenMediaStyle != LockscreenMediaStyle.DISABLED.id
+        mediaToggleBtn.background = GradientDrawable().apply {
+            setColor(if (isMediaOn) theme.accentColor else Color.argb(115, 0, 0, 0))
+            cornerRadius = dpf(18f)
+            setStroke(dp(1f), Color.argb(if (isMediaOn) 140 else 60, 255, 255, 255))
+        }
+    }
+
     private fun toggleNotifPreview(enable: Boolean) {
         showNotifPreview = enable
         syncNotifPreviewUI()
@@ -369,6 +411,7 @@ class LockscreenEditorOverlay(context: Context) : FrameLayout(context) {
             cornerRadius = dpf(18f)
             setStroke(dp(1f), Color.argb(if (showNotifPreview) 140 else 60, 255, 255, 255))
         }
+        syncMediaToggleUI()
 
         val targetCollapseP = if (!showNotifPreview) {
             0f
@@ -467,6 +510,7 @@ class LockscreenEditorOverlay(context: Context) : FrameLayout(context) {
         )
         showNotifPreview = false
         notifPreviewProgress = 0f
+        isMediaSelected = false
 
         activeLayerScope = EditorLayerScope.CLOCK; isStyleBrowseMode = false; activeActionIndex = 0
         isLayersSheetVisible = false; layersScrim.visibility = View.GONE; unlockPromptPill.visibility = View.GONE
@@ -818,30 +862,44 @@ class LockscreenEditorOverlay(context: Context) : FrameLayout(context) {
         context, cfg, CaveArtXposedModule.screenW, CaveArtXposedModule.screenH, density, statusBarPadPx, navBarPadPx
     )
 
-    private fun sceneParamsFor(cfg: LockscreenConfig, showUdfps: Boolean) = LockscreenSceneParams(
-        screenW = CaveArtXposedModule.screenW,
-        screenH = CaveArtXposedModule.screenH,
-        density = density,
-        wallpaperBitmap = wallpaperBitmap,
-        depthMaskBitmap = depthMaskBitmap,
-        rawDepthBitmap = rawDepthBitmap,
-        collisionMap = editCollisionMap,
-        config = cfg,
-        isDepthEnabled = isDepthEnabled,
-        wallpaperZoom = wallpaperZoom,
-        bgVibrance = bgVibrance,
-        bgOpacity = bgOpacity,
-        subjectOpacity = subjectOpacity,
-        showUdfps = showUdfps,
-        udfpsX = CaveArtXposedModule.cachedUdfpsX,
-        udfpsY = CaveArtXposedModule.cachedUdfpsY,
-        udfpsRadius = CaveArtXposedModule.cachedUdfpsRadius,
-        notificationProgress = notifPreviewProgress,
-        previewNotifications = if (showNotifPreview) {
-            CaveArtNotifSystemBridge.activeGroups.ifEmpty { NotificationKitSampleProvider.getSamples() }
-        } else null,
-        isPreviewMode = true
-    )
+    private fun sceneParamsFor(
+        cfg: LockscreenConfig,
+        showUdfps: Boolean,
+        showMediaResizer: Boolean = false,
+        heroPosterP: Float = 0f,
+        mediaOverride: RectF? = null
+    ): LockscreenSceneParams {
+        val mediaActive = LockscreenMediaStyle.fromId(cfg.lockscreenMediaStyle) != LockscreenMediaStyle.DISABLED
+        val sampleMedia = if (mediaActive) NotificationKitSampleProvider.getMediaSamples(0) else null
+        return LockscreenSceneParams(
+            screenW = CaveArtXposedModule.screenW,
+            screenH = CaveArtXposedModule.screenH,
+            density = density,
+            wallpaperBitmap = wallpaperBitmap,
+            depthMaskBitmap = depthMaskBitmap,
+            rawDepthBitmap = rawDepthBitmap,
+            collisionMap = editCollisionMap,
+            config = cfg,
+            isDepthEnabled = isDepthEnabled,
+            wallpaperZoom = wallpaperZoom,
+            bgVibrance = bgVibrance,
+            bgOpacity = bgOpacity,
+            subjectOpacity = subjectOpacity,
+            showUdfps = showUdfps,
+            udfpsX = CaveArtXposedModule.cachedUdfpsX,
+            udfpsY = CaveArtXposedModule.cachedUdfpsY,
+            udfpsRadius = CaveArtXposedModule.cachedUdfpsRadius,
+            notificationProgress = max(notifPreviewProgress, heroPosterP),
+            previewNotifications = if (showNotifPreview) {
+                CaveArtNotifSystemBridge.activeGroups.ifEmpty { NotificationKitSampleProvider.getSamples() }
+            } else null,
+            isPreviewMode = true,
+            mediaSnapshot = sampleMedia,
+            mediaExpandProgress = heroPosterP,
+            showMediaResizeOverlay = mediaActive && showMediaResizer,
+            mediaOverrideRect = mediaOverride
+        )
+    }
 
     private fun syncContinuousFrameLoop() {
         val run = CaveArtXposedModule.isEditModeActive && ClockEngine.getStyle(editConfig.styleId).needsContinuousFrames(editConfig, notifPreviewProgress)
