@@ -684,6 +684,27 @@ internal object LockscreenOverlayPanels {
             activeScope == EditorLayerScope.BACKGROUND) { onSelectScope(EditorLayerScope.BACKGROUND) }
         addLayerRow("Depth & Zoom", "Occlusion Threshold & Framing", ToolbarIconKind.ZOOM,
             activeScope == EditorLayerScope.ALL) { onSelectScope(EditorLayerScope.ALL) }
+        val mediaOn = notifConfig.lockscreenMediaStyle != LockscreenMediaStyle.DISABLED.id
+        addLayerRow(
+            "Media Player",
+            if (mediaOn) "Lockscreen Widget Active" else "Hidden on Lockscreen",
+            ToolbarIconKind.MEDIA,
+            false,
+            mediaOn,
+            {
+                onUpdateNotifConfig(
+                    notifConfig.copy(
+                        lockscreenMediaStyle = if (mediaOn) LockscreenMediaStyle.DISABLED.id else LockscreenMediaStyle.DYNAMIC_ISLAND.id
+                    )
+                )
+            }
+        ) {
+            onUpdateNotifConfig(
+                notifConfig.copy(
+                    lockscreenMediaStyle = if (mediaOn) LockscreenMediaStyle.DISABLED.id else LockscreenMediaStyle.DYNAMIC_ISLAND.id
+                )
+            )
+        }
 
         sheetCard.addView(TextView(context).apply {
             text = "Notifications"

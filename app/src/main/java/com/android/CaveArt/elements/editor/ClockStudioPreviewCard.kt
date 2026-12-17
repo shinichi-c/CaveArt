@@ -66,6 +66,7 @@ fun ClockStudioPreviewCard(
     sharedElementModifier: Modifier = Modifier,
     atGlanceRefreshTick: Int = 0,
     showNotificationPreview: Boolean = false,
+    showMediaPreview: Boolean = true,
     isEditingNotifications: Boolean = false,
     isClockSelected: Boolean = true,
     isMediaSelected: Boolean = false,
@@ -145,7 +146,7 @@ fun ClockStudioPreviewCard(
     var previewMediaFav by remember { mutableStateOf(true) }
     var previewMediaScrubMs by remember { mutableStateOf<Long?>(null) }
     val effPreviewMediaPreset = LockscreenMediaKitRenderer.resolveSizePreset(state.lockscreenConfig)
-    var isHeroPosterOpen by remember(mediaStyle, effPreviewMediaPreset) { mutableStateOf(false) }
+    var isHeroPosterOpen by remember(mediaStyle, effPreviewMediaPreset, showMediaPreview) { mutableStateOf(false) }
     val animatedMediaExpand by animateFloatAsState(
         targetValue = if (mediaStyle != LockscreenMediaStyle.DISABLED && effPreviewMediaPreset == MediaSizePreset.PILL && isHeroPosterOpen) 1f else 0f,
         animationSpec = spring(
@@ -160,8 +161,8 @@ fun ClockStudioPreviewCard(
     val animMediaR = remember { Animatable(0f) }
     val animMediaB = remember { Animatable(0f) }
     var hasAnimatedMediaRect by remember { mutableStateOf(false) }
-    val previewMediaSnapshot = remember(mediaStyle, sampleTrackIdx, previewMediaPlaying, previewMediaFav) {
-        if (mediaStyle == LockscreenMediaStyle.DISABLED) null
+    val previewMediaSnapshot = remember(mediaStyle, showMediaPreview, sampleTrackIdx, previewMediaPlaying, previewMediaFav) {
+        if (!showMediaPreview || mediaStyle == LockscreenMediaStyle.DISABLED) null
         else NotificationKitSampleProvider.getMediaSamples(sampleTrackIdx).copy(
             isPlaying = previewMediaPlaying,
             isFavorite = previewMediaFav

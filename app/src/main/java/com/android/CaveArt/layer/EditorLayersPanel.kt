@@ -32,6 +32,8 @@ fun EditorLayersPanel(
     previewMask: Bitmap?,
     activeLayerTab: ActiveLayerTab,
     onSelectLayerTab: (ActiveLayerTab) -> Unit,
+    isMediaEnabled: Boolean = true,
+    onMediaToggle: ((Boolean) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val view = LocalView.current
@@ -124,6 +126,21 @@ fun EditorLayersPanel(
                                 else -> {}
                             }
                             onDismiss()
+                        }
+                    )
+                }
+                if (onMediaToggle != null) {
+                    LayerCard(
+                        title = "Media Player",
+                        isSelected = false,
+                        badgeText = if (isMediaEnabled) "Lockscreen Widget Active" else "Hidden on Lockscreen",
+                        thumbnail = null,
+                        isClockLayer = false,
+                        isVisible = isMediaEnabled,
+                        onVisibilityToggle = { onMediaToggle(!isMediaEnabled) },
+                        onSelect = {
+                            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                            onMediaToggle(!isMediaEnabled)
                         }
                     )
                 }

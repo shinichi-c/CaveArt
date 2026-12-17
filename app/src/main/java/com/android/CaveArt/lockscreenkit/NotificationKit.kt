@@ -975,7 +975,8 @@ object NotificationKitRenderer {
             val hasChoices = lead.actions.any { it.hasRemoteInput && it.smartChoices.isNotEmpty() }
             if (hasChoices) h += 30f * density
         }
-        return max(if (hasProg) 86f * density else 74f * density, h)
+        val steppedExtra = if (NotificationStyle.fromId(config.notificationStyle) == NotificationStyle.FLUID_STEPPED) 24f * density else 0f
+        return max(if (hasProg) 86f * density else 74f * density, h) + steppedExtra
     }
 
     private fun measureCardHeightPx(
@@ -1070,7 +1071,7 @@ object NotificationKitRenderer {
                 totalH
             }
             NotificationStyle.FLUID_STEPPED -> if (config.notificationPillMode) {
-                64f * density
+                48f * density
             } else {
                 val sidePad = NotificationThemeSpec.CARD_SIDE_PADDING_DP * density
                 val cardW = (screenW - sidePad * 2f).coerceAtLeast(180f * density)
@@ -2233,9 +2234,34 @@ private fun drawIconsOnly(
         if (peekScale != 1f) canvas.scale(peekScale, peekScale, peekRect.centerX(), scalePivotY)
 
         val parentStyle = NotificationStyle.fromId(config.notificationStyle)
-        if (parentStyle == NotificationStyle.FLUID_STEPPED) {
-            val tabW = (cardW * 0.48f).coerceIn(112f * density, cardW * 0.62f)
+        val isSteppedPeek = parentStyle == NotificationStyle.FLUID_STEPPED
+        val chronoStr = if (lead != null) formatChronometerText(lead, nowMillis) else null
+        val timeStr = chronoStr ?: formatRelativeTime(nowMillis, group.latestPostTimeMs)
+        metaPaint.textSize = 11.5f * density
+        val timeW = metaPaint.measureText(timeStr)
+
+        var bodyTopOffset = 36f * density
+        val padH = 16f * density
+        val iconSz = 38f * density
+        val iconLeft = peekRect.left + padH
+        val textLeft = iconLeft + iconSz + 13f * density
+
+        val pic = if (!group.isRedacted && !hasProg) {
+            (group.pictureBitmap ?: lead?.pictureBitmap)?.takeIf { !it.isRecycled }
+        } else null
+        val thumbSz = 42f * density
+        val thumbReserve = if (pic != null) (thumbSz + 10f * density) else 0f
+
+        val headline = if (group.isRedacted) group.appName else group.primaryTitle.ifBlank { group.appName }
+        val subline = if (group.isRedacted) "New notification" else (lead?.text?.ifBlank { lead.title } ?: group.primaryText.ifBlank { group.appName })
+
+        if (isSteppedPeek) {
             val tabH = 30f * density
+            val tabAppLabel = cleanDisplayText(group.appName).ifBlank { group.appName }
+            metaPaint.textSize = 11.2f * density
+            val tabTextW = metaPaint.measureText(tabAppLabel)
+            val tabW = (10f * density + 18f * density + 6f * density + tabTextW + 8f * density + timeW + 14f * density)
+                .coerceIn(132f * density, cardW * 0.68f)
             val peekSteppedPath = Path()
             buildConnectedLiquidSteppedPath(
                 outPath = peekSteppedPath,
@@ -2246,59 +2272,72 @@ private fun drawIconsOnly(
                 tabW = tabW,
                 tabH = tabH,
                 neckGap = -2f * density,
-                leftPinch = 3.5f * density,
-                rightPinch = 3.5f * density,
+                leftPinch = 3.2f * density,
+                rightPinch = 3.2f * density,
                 bodyCornerR = 24f * density,
-                filletR = 3.2f * density
+                filletR = 3.0f * density
             )
             drawFluidPathSurface(canvas, peekSteppedPath, peekRect, palette, frostBitmap, frostMatrix, swipeAlpha, density, dxShift = effSwipeDx, isPressed = isPressed)
-        } else if (parentStyle == NotificationStyle.CAPSULE_PILLS) {
-            val fluidPath = Path().apply { addRoundRect(peekRect, 26f * density, 26f * density, Path.Direction.CW) }
-            drawFluidPathSurface(canvas, fluidPath, peekRect, palette, frostBitmap, frostMatrix, swipeAlpha, density, dxShift = effSwipeDx, isPressed = isPressed)
+
+            val tabIconSz = 18f * density
+            drawGroupCardIcon(canvas, group, peekRect.left + 8f * density, peekRect.top + (tabH - tabIconSz) / 2f, tabIconSz, config, palette, contentAlpha, density, showCornerBadge = false)
+            val tabTextLeft = peekRect.left + 8f * density + tabIconSz + 6f * density
+            val tabTy = peekRect.top + tabH / 2f - (metaPaint.descent() + metaPaint.ascent()) / 2f
+            metaPaint.color = scaleAlpha(if (chronoStr != null) palette.accentColor else palette.mutedInk, contentAlpha)
+            canvas.drawText(timeStr, peekRect.left + tabW - 12f * density - timeW, tabTy, metaPaint)
+            metaPaint.color = scaleAlpha(palette.primaryInk, contentAlpha)
+            canvas.drawText(
+                TextUtils.ellipsize(tabAppLabel, metaPaint, (peekRect.left + tabW - 12f * density - timeW - 6f * density - tabTextLeft).coerceAtLeast(36f * density), TextUtils.TruncateAt.END).toString(),
+                tabTextLeft, tabTy, metaPaint
+            )
+
+            val bodyStart = peekRect.top + tabH + 8f * density
+            drawGroupCardIcon(canvas, group, iconLeft, bodyStart, iconSz, config, palette, contentAlpha, density)
+            if (pic != null) {
+                val thumbRect = RectF(peekRect.right - padH - thumbSz, bodyStart, peekRect.right - padH, bodyStart + thumbSz)
+                drawCenterCroppedPicture(canvas, pic, thumbRect, 11f * density, (contentAlpha * 255).roundToInt().coerceIn(0, 255))
+            }
+            titlePaint.textSize = 14.8f * density
+            titlePaint.color = scaleAlpha(palette.primaryInk, contentAlpha)
+            val titleY = bodyStart + 14f * density
+            canvas.drawText(
+                TextUtils.ellipsize(headline, titlePaint, (peekRect.right - padH - thumbReserve - textLeft).coerceAtLeast(60f * density), TextUtils.TruncateAt.END).toString(),
+                textLeft, titleY, titlePaint
+            )
+            bodyTopOffset = (tabH + 28f * density)
         } else {
-            drawSurfaceRect(canvas, peekRect, cardRadius, palette, frostBitmap, frostMatrix, swipeAlpha, density, dxShift = effSwipeDx, isPressed = isPressed)
+            if (parentStyle == NotificationStyle.CAPSULE_PILLS) {
+                val fluidPath = Path().apply { addRoundRect(peekRect, 26f * density, 26f * density, Path.Direction.CW) }
+                drawFluidPathSurface(canvas, fluidPath, peekRect, palette, frostBitmap, frostMatrix, swipeAlpha, density, dxShift = effSwipeDx, isPressed = isPressed)
+            } else {
+                drawSurfaceRect(canvas, peekRect, cardRadius, palette, frostBitmap, frostMatrix, swipeAlpha, density, dxShift = effSwipeDx, isPressed = isPressed)
+            }
+
+            val iconTop = peekRect.top + 14f * density
+            drawGroupCardIcon(canvas, group, iconLeft, iconTop, iconSz, config, palette, contentAlpha, density)
+
+            metaPaint.color = scaleAlpha(if (chronoStr != null) palette.accentColor else palette.mutedInk, contentAlpha)
+            val topY = peekRect.top + 28f * density
+            canvas.drawText(timeStr, peekRect.right - padH - timeW, topY, metaPaint)
+
+            if (pic != null) {
+                val thumbRect = RectF(peekRect.right - padH - thumbSz, topY + 6f * density, peekRect.right - padH, topY + 6f * density + thumbSz)
+                drawCenterCroppedPicture(canvas, pic, thumbRect, 11f * density, (contentAlpha * 255).roundToInt().coerceIn(0, 255))
+            }
+
+            titlePaint.textSize = 14.8f * density
+            titlePaint.color = scaleAlpha(palette.primaryInk, contentAlpha)
+            val titleEllip = TextUtils.ellipsize(
+                headline, titlePaint, (peekRect.right - padH - timeW - 8f * density - textLeft).coerceAtLeast(60f * density), TextUtils.TruncateAt.END
+            ).toString()
+            canvas.drawText(titleEllip, textLeft, topY, titlePaint)
         }
-
-        val padH = 16f * density
-        val iconSz = 38f * density
-        val iconLeft = peekRect.left + padH
-        val iconTop = peekRect.top + 14f * density
-        drawGroupCardIcon(canvas, group, iconLeft, iconTop, iconSz, config, palette, contentAlpha, density)
-
-        val textLeft = iconLeft + iconSz + 13f * density
-        val chronoStr = if (lead != null) formatChronometerText(lead, nowMillis) else null
-        val timeStr = chronoStr ?: formatRelativeTime(nowMillis, group.latestPostTimeMs)
-        metaPaint.textSize = 11.5f * density
-        metaPaint.color = scaleAlpha(if (chronoStr != null) palette.accentColor else palette.mutedInk, contentAlpha)
-        val timeW = metaPaint.measureText(timeStr)
-        val topY = peekRect.top + 28f * density
-        canvas.drawText(timeStr, peekRect.right - padH - timeW, topY, metaPaint)
-
-        val pic = if (!group.isRedacted && !hasProg) {
-            (group.pictureBitmap ?: lead?.pictureBitmap)?.takeIf { !it.isRecycled }
-        } else null
-        val thumbSz = 42f * density
-        val thumbReserve = if (pic != null) (thumbSz + 10f * density) else 0f
-        if (pic != null) {
-            val thumbRect = RectF(peekRect.right - padH - thumbSz, topY + 6f * density, peekRect.right - padH, topY + 6f * density + thumbSz)
-            drawCenterCroppedPicture(canvas, pic, thumbRect, 11f * density, (contentAlpha * 255).roundToInt().coerceIn(0, 255))
-        }
-
-        val headline = if (group.isRedacted) group.appName else group.primaryTitle.ifBlank { group.appName }
-        val subline = if (group.isRedacted) "New notification" else (lead?.text?.ifBlank { lead.title } ?: group.primaryText.ifBlank { group.appName })
-
-        titlePaint.textSize = 14.8f * density
-        titlePaint.color = scaleAlpha(palette.primaryInk, contentAlpha)
-        val titleEllip = TextUtils.ellipsize(
-            headline, titlePaint, (peekRect.right - padH - timeW - 8f * density - textLeft).coerceAtLeast(60f * density), TextUtils.TruncateAt.END
-        ).toString()
-        canvas.drawText(titleEllip, textLeft, topY, titlePaint)
 
         bodyPaint.textSize = 13.2f * density
         bodyPaint.color = scaleAlpha(palette.secondaryInk, contentAlpha)
         val bodyMaxW = (peekRect.right - padH - thumbReserve - textLeft).toInt().coerceAtLeast((80f * density).toInt())
         val bodyLayout = buildBodyLayout(subline, bodyMaxW, maxLines = 2)
-        val bodyTop = peekRect.top + 36f * density
+        val bodyTop = peekRect.top + bodyTopOffset
         canvas.save()
         canvas.translate(textLeft, bodyTop)
         bodyLayout.draw(canvas)
@@ -2662,6 +2701,12 @@ private fun drawIconsOnly(
         val badgeCount = if (otherGroups.isNotEmpty()) totalNotifs else activeDisplay.count
         val badgeReserve = if (badgeCount > 1) 42f * density else 26f * density
         val rightEdge = rect.right - 10f * density
+        val shownExtras = otherGroups.take(2)
+        val miniSz = 18f * density
+        val miniGap = 5f * density
+        val extrasW = if (shownExtras.isNotEmpty()) {
+            (shownExtras.size * miniSz) + ((shownExtras.size - 1) * miniGap) + 8f * density
+        } else 0f
 
         drawExpandPill(
             canvas = canvas,
@@ -2674,6 +2719,25 @@ private fun drawIconsOnly(
             alphaScale = pillAlpha
         )
 
+        val targets = mutableListOf<NotificationHitTarget>()
+        var extraCursor = rightEdge - badgeReserve - 6f * density
+        for (i in shownExtras.indices.reversed()) {
+            val g = shownExtras[i]
+            extraCursor -= miniSz
+            drawGroupCardIcon(
+                canvas, g, extraCursor, rect.centerY() - miniSz / 2f,
+                miniSz, config, palette, pillAlpha, density, showCornerBadge = false
+            )
+            targets.add(
+                NotificationHitTarget(
+                    kind = NotificationHitKind.ICON_PEEK,
+                    bounds = RectF(extraCursor - 3f * density, rect.top, extraCursor + miniSz + 3f * density, rect.bottom),
+                    groupId = g.groupId
+                )
+            )
+            if (i > 0) extraCursor -= miniGap
+        }
+
         val headline = if (activeDisplay.isRedacted) activeDisplay.appName else activeDisplay.primaryTitle.ifBlank { activeDisplay.appName }
         val snippet = if (activeDisplay.isRedacted) "Hidden" else activeDisplay.primaryText
         titlePaint.textSize = 13.5f * density
@@ -2681,7 +2745,7 @@ private fun drawIconsOnly(
         bodyPaint.textSize = 12.2f * density
         bodyPaint.color = scaleAlpha(palette.secondaryInk, pillAlpha)
 
-        val availTextW = (rightEdge - badgeReserve - 8f * density - textLeft).coerceAtLeast(60f * density)
+        val availTextW = (rightEdge - badgeReserve - extrasW - 8f * density - textLeft).coerceAtLeast(60f * density)
         val combined = if (snippet.isNotBlank() && !snippet.equals(headline, ignoreCase = true)) "$headline: $snippet" else headline
         val ellipTitle = TextUtils.ellipsize(headline, titlePaint, availTextW * 0.52f, TextUtils.TruncateAt.END).toString()
         val tW = titlePaint.measureText(ellipTitle)
@@ -2693,7 +2757,6 @@ private fun drawIconsOnly(
         }
         canvas.restore()
 
-        val targets = mutableListOf<NotificationHitTarget>()
         val totalBounds = RectF(rect)
         val peekGroup = if (peekGroupId != null && peekProgress > 0.02f) {
             groups.firstOrNull { it.groupId == peekGroupId } ?: activeDisplay
@@ -2865,17 +2928,10 @@ private fun drawIconsOnly(
         val activeDisplay = peekGroupId?.let { id -> groups.firstOrNull { it.groupId == id } } ?: groups.first()
         val otherCount = (groups.size - 1).coerceAtLeast(0)
         val lead = activeDisplay.items.firstOrNull()
-        val totalH = 64f * density
-        val tabH = 26f * density
-        val neckGap = -2f * density
-        val maxCardW = min(screenW - 36f * density, 326f * density).coerceAtLeast(190f * density)
+        val pillH = 48f * density
+        val maxCardW = min(screenW - 32f * density, 344f * density).coerceAtLeast(210f * density)
         val safeCx = centerX.coerceIn(maxCardW / 2f + 16f * density, (screenW - maxCardW / 2f - 16f * density).coerceAtLeast(maxCardW / 2f + 16f * density))
-        val rect = RectF(safeCx - maxCardW / 2f, topY, safeCx + maxCardW / 2f, topY + totalH)
-
-        val appLabel = cleanDisplayText(activeDisplay.appName).ifBlank { activeDisplay.appName }
-        metaPaint.textSize = 11f * density
-        val tabW = (10f * density + 18f * density + 6f * density + metaPaint.measureText(appLabel) + 14f * density)
-            .coerceIn(92f * density, maxCardW * 0.56f)
+        val rect = RectF(safeCx - maxCardW / 2f, topY, safeCx + maxCardW / 2f, topY + pillH)
 
         val isSwiping = swipingGroupId == activeDisplay.groupId && peekGroupId == null
         val effDx = if (isSwiping) {
@@ -2885,53 +2941,71 @@ private fun drawIconsOnly(
         val pillAlpha = (1f - swipeFrac * 0.88f).coerceIn(0f, 1f)
         val isPressed = pressedTarget?.kind == NotificationHitKind.ICON_PEEK && pressedTarget.groupId == activeDisplay.groupId
 
-        val steppedPath = Path()
-        buildConnectedLiquidSteppedPath(
-            outPath = steppedPath,
-            cardLeft = rect.left,
-            cardTop = rect.top,
-            cardRight = rect.right,
-            cardBottom = rect.bottom,
-            tabW = tabW,
-            tabH = tabH,
-            neckGap = neckGap,
-            leftPinch = 3.2f * density,
-            rightPinch = 3.2f * density,
-            bodyCornerR = 20f * density,
-            filletR = 3.0f * density
-        )
-
+        val pillPath = Path().apply { addRoundRect(rect, pillH / 2f, pillH / 2f, Path.Direction.CW) }
         canvas.save()
         if (effDx != 0f) canvas.translate(effDx, 0f)
         if (isPressed && pressScale != 1f) canvas.scale(pressScale, pressScale, rect.centerX(), rect.centerY())
 
-        drawFluidPathSurface(canvas, steppedPath, rect, palette, frostBitmap, frostMatrix, pillAlpha, density, dxShift = effDx, isPressed = isPressed)
+        drawFluidPathSurface(canvas, pillPath, rect, palette, frostBitmap, frostMatrix, pillAlpha, density, dxShift = effDx, isPressed = isPressed)
 
-        val avSz = 18f * density
-        drawFluidAvatarCluster(canvas, activeDisplay, rect.left + 8f * density, rect.top + tabH / 2f, avSz, config, palette, pillAlpha, density)
-        val tabTextLeft = rect.left + 8f * density + avSz + 6f * density
-        val tabTextMaxW = (rect.left + tabW - 12f * density - tabTextLeft).coerceAtLeast(36f * density)
+        val appLabel = cleanDisplayText(activeDisplay.appName).ifBlank { activeDisplay.appName }
+        metaPaint.textSize = 11.5f * density
+        val chipPad = 6f * density
+        val chipH = pillH - 12f * density
+        val iconSz = 24f * density
+        val maxChipW = maxCardW * 0.44f
+        val labelMaxW = (maxChipW - 10f * density - iconSz - 6f * density - 10f * density).coerceAtLeast(32f * density)
+        val ellipApp = TextUtils.ellipsize(appLabel, metaPaint, labelMaxW, TextUtils.TruncateAt.END).toString()
+        val chipW = (8f * density + iconSz + 6f * density + metaPaint.measureText(ellipApp) + 10f * density).coerceAtMost(maxChipW)
+        val chipRect = RectF(rect.left + chipPad, rect.top + chipPad, rect.left + chipPad + chipW, rect.bottom - chipPad)
+
+        fillPaint.clearShadowLayer()
+        fillPaint.shader = null
+        fillPaint.color = scaleAlpha(
+            if (palette.isLightWallpaper) Color.argb(128, 255, 255, 255) else Color.argb(42, 255, 255, 255),
+            pillAlpha
+        )
+        canvas.drawRoundRect(chipRect, chipH / 2f, chipH / 2f, fillPaint)
+
+        val appIconBmp = activeDisplay.appIcon?.takeIf { !it.isRecycled }
+        val chipIconDst = RectF(chipRect.left + 6f * density, chipRect.centerY() - iconSz / 2f, chipRect.left + 6f * density + iconSz, chipRect.centerY() + iconSz / 2f)
+        if (appIconBmp != null) {
+            clipPath.rewind(); clipPath.addOval(chipIconDst, Path.Direction.CW)
+            canvas.save(); canvas.clipPath(clipPath)
+            iconPaint.colorFilter = null; iconPaint.alpha = (255 * pillAlpha).roundToInt().coerceIn(0, 255)
+            canvas.drawBitmap(appIconBmp, null, chipIconDst, iconPaint)
+            canvas.restore()
+        } else {
+            fillPaint.color = scaleAlpha(palette.accentColor, pillAlpha)
+            canvas.drawCircle(chipIconDst.centerX(), chipIconDst.centerY(), iconSz / 2f, fillPaint)
+            drawMonochromeAppGlyph(canvas, activeDisplay, chipIconDst.left + 4f * density, chipIconDst.top + 4f * density, iconSz - 8f * density, Color.WHITE, density, Color.TRANSPARENT)
+        }
+
         metaPaint.color = scaleAlpha(palette.primaryInk, pillAlpha)
-        val tabTy = (rect.top + tabH / 2f) - (metaPaint.descent() + metaPaint.ascent()) / 2f
-        canvas.drawText(TextUtils.ellipsize(appLabel, metaPaint, tabTextMaxW, TextUtils.TruncateAt.END).toString(), tabTextLeft, tabTy, metaPaint)
+        val chipTy = chipRect.centerY() - (metaPaint.descent() + metaPaint.ascent()) / 2f
+        canvas.drawText(ellipApp, chipIconDst.right + 6f * density, chipTy, metaPaint)
 
-        val bodyTop = rect.top + tabH + neckGap
-        val bodyCenterY = (bodyTop + rect.bottom) * 0.5f
-        val timeStr = (lead?.let { formatChronometerText(it, nowMillis) } ?: formatClockTime(activeDisplay.latestPostTimeMs)) +
-            if (otherCount > 0) "  +$otherCount" else ""
+        val countBadge = if (otherCount > 0) "+$otherCount" else if (activeDisplay.count > 1) "${activeDisplay.count}" else null
+        val metaStr = (lead?.let { formatChronometerText(it, nowMillis) } ?: formatClockTime(activeDisplay.latestPostTimeMs)) +
+            if (countBadge != null) " · $countBadge" else ""
         metaPaint.textSize = 11f * density
         metaPaint.color = scaleAlpha(palette.mutedInk, pillAlpha)
-        val timeW = metaPaint.measureText(timeStr)
-        val timeTy = bodyCenterY - (metaPaint.descent() + metaPaint.ascent()) / 2f
-        canvas.drawText(timeStr, rect.right - 14f * density - timeW, timeTy, metaPaint)
+        val metaW = metaPaint.measureText(metaStr)
+        val rightEdge = rect.right - 14f * density
+        canvas.drawText(metaStr, rightEdge - metaW, rect.centerY() - (metaPaint.descent() + metaPaint.ascent()) / 2f, metaPaint)
 
-        val headline = cleanDisplayText(if (activeDisplay.isRedacted) "Sensitive content hidden" else activeDisplay.primaryTitle.ifBlank { activeDisplay.primaryText })
+        val headlineLeft = chipRect.right + 10f * density
+        val headlineMaxW = (rightEdge - metaW - 8f * density - headlineLeft).coerceAtLeast(48f * density)
+        val headline = cleanDisplayText(if (activeDisplay.isRedacted) "Hidden" else activeDisplay.primaryTitle.ifBlank { activeDisplay.primaryText })
             .ifBlank { activeDisplay.appName }
-        fluidTitlePaint.textSize = 13.8f * density
+        fluidTitlePaint.textSize = 13.6f * density
         fluidTitlePaint.color = scaleAlpha(palette.primaryInk, pillAlpha)
-        val bodyTextMaxW = (rect.right - 14f * density - timeW - 8f * density - (rect.left + 14f * density)).coerceAtLeast(60f * density)
-        val bodyTy = bodyCenterY - (fluidTitlePaint.descent() + fluidTitlePaint.ascent()) / 2f
-        canvas.drawText(TextUtils.ellipsize(headline, fluidTitlePaint, bodyTextMaxW, TextUtils.TruncateAt.END).toString(), rect.left + 14f * density, bodyTy, fluidTitlePaint)
+        canvas.drawText(
+            TextUtils.ellipsize(headline, fluidTitlePaint, headlineMaxW, TextUtils.TruncateAt.END).toString(),
+            headlineLeft,
+            rect.centerY() - (fluidTitlePaint.descent() + fluidTitlePaint.ascent()) / 2f,
+            fluidTitlePaint
+        )
         canvas.restore()
 
         val targets = mutableListOf<NotificationHitTarget>()
@@ -2951,7 +3025,6 @@ private fun drawIconsOnly(
         targets.add(NotificationHitTarget(NotificationHitKind.ICON_PEEK, RectF(rect), groupId = activeDisplay.groupId))
         return NotificationHitLayout(totalBounds = totalBounds, targets = targets)
     }
-
     private fun drawGroupedCards(
         canvas: Canvas,
         groups: List<LockNotifAppGroup>,

@@ -1862,6 +1862,8 @@ class CaveArtXposedModule : XposedModule() {
                                                 activeEditorOverlay?.dismissImmediate(save = false)
                                             }
                                             myCustomNotifs.updateVisibilityState()
+                                            myCustomMedia.exitRuntimeResizeMode()
+                                            myCustomMedia.closeHeroPoster()
                                             myCustomMedia.updateVisibilityState()
                                         }
                                         LockscreenConfigStore.ACTION_CLOCKKIT_UPDATED -> {

@@ -70,6 +70,7 @@ fun ClockStudio(
     var showDateCustomizeSheet by remember { mutableStateOf(false) }
     var isEditingNotifications by remember { mutableStateOf(false) }
     var showNotificationPreview by remember { mutableStateOf(false) }
+    var showMediaPreview by remember { mutableStateOf(state.lockscreenConfig.lockscreenMediaStyle != LockscreenMediaStyle.DISABLED.id) }
     var isMediaSelected by remember { mutableStateOf(false) }
     var isStyleBrowseMode by remember { mutableStateOf(true) }
     var showLayersSheet by remember { mutableStateOf(false) }
@@ -801,6 +802,7 @@ fun ClockStudio(
                                 sharedElementModifier = sharedElementModifier,
                                 atGlanceRefreshTick = atGlanceRefreshTick,
                                 showNotificationPreview = showNotificationPreview,
+                                showMediaPreview = showMediaPreview,
                                 isEditingNotifications = isEditingNotifications,
                                 isClockSelected = !isEditingNotifications && !isMediaSelected && activeLayerTab == ActiveLayerTab.CLOCK,
                                 isMediaSelected = !isEditingNotifications && !isStyleBrowseMode && isMediaSelected,
@@ -866,27 +868,22 @@ fun ClockStudio(
                                         if (showNotificationPreview) isMediaSelected = false
                                     }
                                 )
-                                val isMediaEnabled = state.lockscreenConfig.lockscreenMediaStyle != LockscreenMediaStyle.DISABLED.id
                                 PreviewCornerIconPill(
-                                    icon = if (isMediaEnabled) Icons.Rounded.MusicNote else Icons.Outlined.MusicNote,
-                                    isActive = isMediaEnabled,
-                                    contentDescription = "Toggle Media Player",
+                                    icon = if (showMediaPreview) Icons.Rounded.MusicNote else Icons.Outlined.MusicNote,
+                                    isActive = showMediaPreview,
+                                    contentDescription = "Preview Media Player",
                                     onClick = {
                                         view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                                        val nextEnabled = !isMediaEnabled
-                                        state.updateConfig { cur ->
-                                            cur.copy(
-                                                lockscreenMediaStyle = if (nextEnabled) {
-                                                    LockscreenMediaStyle.DYNAMIC_ISLAND.id
-                                                } else {
-                                                    LockscreenMediaStyle.DISABLED.id
-                                                }
-                                            )
-                                        }
-                                        isMediaSelected = nextEnabled
-                                        if (nextEnabled) {
+                                        showMediaPreview = !showMediaPreview
+                                        if (showMediaPreview) {
+                                            if (state.lockscreenConfig.lockscreenMediaStyle == LockscreenMediaStyle.DISABLED.id) {
+                                                state.updateConfig { it.copy(lockscreenMediaStyle = LockscreenMediaStyle.DYNAMIC_ISLAND.id) }
+                                            }
+                                            isMediaSelected = true
                                             isEditingNotifications = false
                                             isStyleBrowseMode = false
+                                        } else {
+                                            isMediaSelected = false
                                         }
                                     }
                                 )
@@ -944,6 +941,14 @@ fun ClockStudio(
                         isEditingNotifications = false
                         activeLayerTab = selectedTab
                         isStyleBrowseMode = false
+                    },
+                    isMediaEnabled = state.lockscreenConfig.lockscreenMediaStyle != LockscreenMediaStyle.DISABLED.id,
+                    onMediaToggle = { enabled ->
+                        state.updateConfig {
+                            it.copy(lockscreenMediaStyle = if (enabled) LockscreenMediaStyle.DYNAMIC_ISLAND.id else LockscreenMediaStyle.DISABLED.id)
+                        }
+                        showMediaPreview = enabled
+                        isMediaSelected = enabled
                     },
                     onDismiss = { showLayersSheet = false }
                 )

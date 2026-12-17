@@ -671,6 +671,7 @@ object LockscreenLayoutSolver {
                     val frac = ((idleBodyH - availH) / (idleBodyH - vertMinBodyH).coerceAtLeast(1f)).coerceIn(0f, 1f)
                     frac * 0.72f
                 }
+                hasActiveMedia -> 1f
                 else -> {
                     val frac = ((vertMinBodyH - availH) / (vertMinBodyH - compactBodyH).coerceAtLeast(1f)).coerceIn(0f, 1f)
                     0.72f + frac * 0.28f
@@ -689,6 +690,8 @@ object LockscreenLayoutSolver {
                 val horizShrinkCap = (vertMinBodyH - compactBodyH).coerceAtLeast(1f)
                 val sizeTarget = if (effShortfall <= vertShrinkCap) {
                     (effShortfall / vertShrinkCap).coerceIn(0f, 1f) * 0.72f
+                } else if (hasActiveMedia) {
+                    1f
                 } else {
                     val extra = effShortfall - vertShrinkCap
                     0.72f + (extra / horizShrinkCap).coerceIn(0f, 1f) * 0.28f

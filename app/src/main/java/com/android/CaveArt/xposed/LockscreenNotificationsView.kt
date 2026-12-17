@@ -1474,7 +1474,7 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             return
         }
 
-        if (style == NotificationStyle.GROUPED_CARDS) {
+        if (style == NotificationStyle.GROUPED_CARDS && !effConfig.notificationPillMode) {
             if (useRemoteCardsMode()) {
                 if (cardsScrollView.visibility != View.VISIBLE) {
                     syncRemoteCardsContainer()
@@ -1676,6 +1676,11 @@ class LockscreenNotificationsView(context: Context) : FrameLayout(context) {
             }
         }
 
+        if (peekGroupId != null && !NotificationKitRenderer.isPillModeActive(effConfig)) {
+            peekGroupId = null
+            peekProgress = 0f
+            peekAlphaScale = 0f
+        }
         val peekVisible = !isDozingState && dozeAmount < 0.98f &&
             NotificationKitRenderer.isPillModeActive(effConfig) &&
             peekGroupId != null
